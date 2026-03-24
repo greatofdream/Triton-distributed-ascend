@@ -29,11 +29,14 @@
 #include <pybind11/stl_bind.h>
 
 namespace py = pybind11;
-
+#ifndef TRITON_BUILD_ASCEND
 void init_triton_distributed_passes(pybind11::module &&m);
+#endif
 void init_triton_distributed_ir(py::module &&m);
 
 void init_triton_distributed(py::module &&m) {
+#ifndef TRITON_BUILD_ASCEND
   init_triton_distributed_passes(m.def_submodule("passes"));
+#endif
   init_triton_distributed_ir(m.def_submodule("ir"));
 }

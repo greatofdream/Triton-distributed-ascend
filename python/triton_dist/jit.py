@@ -32,10 +32,11 @@ import re
 import warnings
 
 import triton
-from triton.runtime.errors import PTXASError
+from triton_dist.utils import is_cuda, is_hip, is_maca, HIP_CHECK
+if is_cuda():
+    from triton.runtime.errors import PTXASError
 from triton.runtime.jit import JITFunction, KernelInterface
 from triton import knobs
-from triton_dist.utils import is_cuda, is_hip, is_maca, HIP_CHECK
 
 T = TypeVar("T")
 

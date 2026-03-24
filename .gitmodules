@@ -11,3 +11,6 @@
 [submodule "3rdparty/cutlass"]
 	path = 3rdparty/cutlass
 	url = https://github.com/NVIDIA/cutlass.git
+[submodule "3rdparty/triton-ascend"]
+	path = 3rdparty/triton-ascend
+	url = https://gitcode.com/Ascend/triton-ascend.git
