@@ -13,7 +13,6 @@ import sysconfig
 import tarfile
 import zipfile
 import urllib.request
-import json
 from io import BytesIO
 from distutils.command.clean import clean
 from pathlib import Path
@@ -41,6 +40,14 @@ except ImportError:
     # create a dummy class, since there is no command to override
     class editable_wheel:
         pass
+
+
+import ssl
+
+context = ssl._create_unverified_context()
+
+os.environ.setdefault("TRITON_APPEND_CMAKE_ARGS", "-DTRITON_BUILD_UT=OFF")
+os.environ.setdefault("TRITON_BUILD_ASCEND", "ON")
 
 
 def is_git_repo():
@@ -274,7 +281,7 @@ def get_llvm_package_info():
         return Package("llvm", "LLVM-C.lib", "", "LLVM_INCLUDE_DIRS", "LLVM_LIBRARY_DIR", "LLVM_SYSPATH")
     # use_assert_enabled_llvm = check_env_flag("TRITON_USE_ASSERT_ENABLED_LLVM", "False")
     # release_suffix = "assert" if use_assert_enabled_llvm else "release"
-    llvm_hash_path = os.path.join(get_base_dir(), "3rdparty", "triton", "cmake", "llvm-hash.txt")
+    llvm_hash_path = os.path.join(get_base_dir(), "3rdparty", "triton-ascend", "cmake", "llvm-hash.txt")
     with open(llvm_hash_path, "r") as llvm_hash_file:
         rev = llvm_hash_file.read(8)
     name = f"llvm-{rev}-{system_suffix}"
@@ -291,7 +298,7 @@ def open_url(url):
     }
     request = urllib.request.Request(url, None, headers)
     # Set timeout to 300 seconds to prevent the request from hanging forever.
-    return urllib.request.urlopen(request, timeout=300)
+    return urllib.request.urlopen(request, timeout=300, context=context)
 
 
 # ---- package data ---
@@ -689,6 +696,7 @@ class CMakeBuild(build_ext):
             "TRITON_BUILD_DISTRIBUTED",
             "TRITON_BUILD_WITH_CCACHE",
             "TRITON_PARALLEL_LINK_JOBS",
+            "TRITON_BUILD_ASCEND",
         ]
         cmake_args += [f"-D{option}={os.getenv(option)}" for option in passthrough_args if option in os.environ]
 
@@ -719,87 +727,7 @@ class CMakeBuild(build_ext):
         subprocess.check_call(["cmake", "--build", ".", "--target", "mlir-doc"], cwd=cmake_dir)
 
 
-nvidia_version_path = os.path.join(get_base_dir(), "3rdparty", "triton", "cmake", "nvidia-toolchain-version.json")
-with open(nvidia_version_path, "r") as nvidia_version_file:
-    # parse this json file to get the version of the nvidia toolchain
-    NVIDIA_TOOLCHAIN_VERSION = json.load(nvidia_version_file)
-
-exe_extension = sysconfig.get_config_var("EXE")
-download_and_copy(
-    name="nvcc",
-    src_func=lambda system, arch, version: f"cuda_nvcc-{system}-{arch}-{version}-archive/bin/ptxas{exe_extension}",
-    dst_path="bin/ptxas",
-    variable="TRITON_PTXAS_PATH",
-    version=NVIDIA_TOOLCHAIN_VERSION["ptxas"],
-    url_func=lambda system, arch, version:
-    f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/{system}-{arch}/cuda_nvcc-{system}-{arch}-{version}-archive.tar.xz",
-)
-download_and_copy(
-    name="cuobjdump",
-    src_func=lambda system, arch, version:
-    f"cuda_cuobjdump-{system}-{arch}-{version}-archive/bin/cuobjdump{exe_extension}",
-    dst_path="bin/cuobjdump",
-    variable="TRITON_CUOBJDUMP_PATH",
-    version=NVIDIA_TOOLCHAIN_VERSION["cuobjdump"],
-    url_func=lambda system, arch, version:
-    f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_cuobjdump/{system}-{arch}/cuda_cuobjdump-{system}-{arch}-{version}-archive.tar.xz",
-)
-download_and_copy(
-    name="nvdisasm",
-    src_func=lambda system, arch, version:
-    f"cuda_nvdisasm-{system}-{arch}-{version}-archive/bin/nvdisasm{exe_extension}",
-    dst_path="bin/nvdisasm",
-    variable="TRITON_NVDISASM_PATH",
-    version=NVIDIA_TOOLCHAIN_VERSION["nvdisasm"],
-    url_func=lambda system, arch, version:
-    f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvdisasm/{system}-{arch}/cuda_nvdisasm-{system}-{arch}-{version}-archive.tar.xz",
-)
-download_and_copy(
-    name="nvcc",
-    src_func=lambda system, arch, version: f"cuda_nvcc-{system}-{arch}-{version}-archive/bin/nvlink{exe_extension}",
-    dst_path="bin/nvlink",
-    variable="TRITON_NVLINK_PATH",
-    version=NVIDIA_TOOLCHAIN_VERSION["nvlink"],
-    url_func=lambda system, arch, version:
-    f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/{system}-{arch}/cuda_nvcc-{system}-{arch}-{version}-archive.tar.xz",
-)
-download_and_copy(
-    name="nvcc",
-    src_func=lambda system, arch, version: f"cuda_nvcc-{system}-{arch}-{version}-archive/include",
-    dst_path="include",
-    variable="TRITON_CUDACRT_PATH",
-    version=NVIDIA_TOOLCHAIN_VERSION["cudacrt"],
-    url_func=lambda system, arch, version:
-    f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/{system}-{arch}/cuda_nvcc-{system}-{arch}-{version}-archive.tar.xz",
-)
-download_and_copy(
-    name="cudart",
-    src_func=lambda system, arch, version: f"cuda_cudart-{system}-{arch}-{version}-archive/include",
-    dst_path="include",
-    variable="TRITON_CUDART_PATH",
-    version=NVIDIA_TOOLCHAIN_VERSION["cudart"],
-    url_func=lambda system, arch, version:
-    f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/{system}-{arch}/cuda_cudart-{system}-{arch}-{version}-archive.tar.xz",
-)
-download_and_copy(
-    name="cupti",
-    src_func=lambda system, arch, version: f"cuda_cupti-{system}-{arch}-{version}-archive/include",
-    dst_path="include",
-    variable="TRITON_CUPTI_INCLUDE_PATH",
-    version=NVIDIA_TOOLCHAIN_VERSION["cupti"],
-    url_func=lambda system, arch, version:
-    f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_cupti/{system}-{arch}/cuda_cupti-{system}-{arch}-{version}-archive.tar.xz",
-)
-download_and_copy(
-    name="cupti",
-    src_func=lambda system, arch, version: f"cuda_cupti-{system}-{arch}-{version}-archive/lib",
-    dst_path="lib/cupti",
-    variable="TRITON_CUPTI_LIB_PATH",
-    version=NVIDIA_TOOLCHAIN_VERSION["cupti"],
-    url_func=lambda system, arch, version:
-    f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_cupti/{system}-{arch}/cuda_cupti-{system}-{arch}-{version}-archive.tar.xz",
-)
-backends = [*BackendInstaller.copy(["nvidia", "amd"]), *BackendInstaller.copy_externals()]
+backends = [*BackendInstaller.copy([]), *BackendInstaller.copy_externals()]
 
 
 def add_link_to_backends(external_only, materialization=False):
@@ -835,8 +763,8 @@ def add_link_to_backends(external_only, materialization=False):
         if backend.language_dir:
             # Link the contents of each backend's `language` directory into
             # `triton.language.extra`.
-            extra_dir = os.path.join(os.path.dirname(__file__), os.pardir, "3rdparty", "triton", "python", "triton",
-                                     "language", "extra")
+            extra_dir = os.path.join(os.path.dirname(__file__), os.pardir, "3rdparty", "triton-ascend", "python",
+                                     "triton", "language", "extra")
             for x in os.listdir(backend.language_dir):
                 src_dir = os.path.join(backend.language_dir, x)
                 install_dir = os.path.join(extra_dir, x)
@@ -845,8 +773,8 @@ def add_link_to_backends(external_only, materialization=False):
         if backend.tools_dir:
             # Link the contents of each backend's `tools` directory into
             # `triton.tools.extra`.
-            extra_dir = os.path.join(os.path.dirname(__file__), os.pardir, "3rdparty", "triton", "python", "triton",
-                                     "tools", "extra")
+            extra_dir = os.path.join(os.path.dirname(__file__), os.pardir, "3rdparty", "triton-ascend", "python",
+                                     "triton", "tools", "extra")
             for x in os.listdir(backend.tools_dir):
                 src_dir = os.path.join(backend.tools_dir, x)
                 install_dir = os.path.join(extra_dir, x)
@@ -863,7 +791,7 @@ def add_link_to_proton():
 
 def add_link_to_distributed():
     triton_dir = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), os.pardir, "3rdparty", "triton", "python", "triton"))
+        os.path.join(os.path.dirname(__file__), os.pardir, "3rdparty", "triton-ascend", "python", "triton"))
     triton_install_dir = os.path.join(os.path.dirname(__file__), "triton")
     update_symlink(triton_install_dir, triton_dir)
 
@@ -958,21 +886,15 @@ def get_packages():
     _packages = [
         "triton",
         "triton/_C",
-        "triton/backends",
         "triton/compiler",
-        "triton/experimental",
-        "triton/experimental/gluon",
-        "triton/experimental/gluon/language",
-        "triton/experimental/gluon/nvidia",
-        "triton/experimental/gluon/language/nvidia",
-        "triton/experimental/gluon/language/nvidia/ampere",
-        "triton/experimental/gluon/language/nvidia/hopper",
-        "triton/experimental/gluon/language/nvidia/blackwell",
         "triton/language",
         "triton/language/extra",
         "triton/runtime",
+        "triton/backends",
         "triton/tools",
-        "triton/tools/extra",
+        "triton/extension",
+        "triton/extension/buffer",
+        "triton/extension/buffer/language",
     ]
     _packages += [f'triton/backends/{backend.name}' for backend in backends]
     _packages += get_extra_packages("language")
@@ -1100,18 +1022,6 @@ PYTHON_CLASSIFIERS = [
 ]
 CLASSIFIERS = BASE_CLASSIFIERS + PYTHON_CLASSIFIERS
 
-# nvshmem4py-cu12 does not write install_requires. list them here
-DEPS_NVIDIA = [
-    "cuda.core==0.2.0",
-    "cuda-python>=12.0",
-    "nvidia-nvshmem-cu12>=3.3.9",
-    "Cython>=0.29.24",
-    "nvshmem4py-cu12>=0.1.2",
-] if _is_cuda_platform() else []
-DEPS_HIP = ["hip-python"] if _is_hip_platform() else []
-DEPS = DEPS_NVIDIA + DEPS_HIP
-DEPS_TEST = ["nvidia-ml-py>=12.0"] if _is_cuda_platform() else []
-
 setup(
     name=os.environ.get("TRITON_WHEEL_NAME", "triton_dist"),
     version="3.4.0" + get_git_version_suffix() + os.environ.get("TRITON_WHEEL_VERSION_SUFFIX", ""),
@@ -1119,7 +1029,7 @@ setup(
     author_email="zheng.size@bytedance.com",
     description="Triton language and compiler extension for distributed deep learning systems",
     long_description="",
-    install_requires=["setuptools>=40.8.0", "importlib-metadata; python_version < '3.10'", "packaging"] + DEPS,
+    install_requires=["setuptools>=40.8.0", "importlib-metadata; python_version < '3.10'", "packaging"],
     packages=get_packages(),
     entry_points=get_entry_points(),
     package_data=package_data,
@@ -1156,7 +1066,7 @@ setup(
             "llnl-hatchet",
             "transformers",
             "tqdm",
-        ] + DEPS_TEST,
+        ],
         "tutorials": [
             "matplotlib",
             "pandas",

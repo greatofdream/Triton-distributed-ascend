@@ -43,8 +43,9 @@ void mlir::triton::distributed::DistributedDialect::initialize() {
 #define GET_OP_LIST
 #include "TritonDistributed/Dialect/Distributed/IR/Ops.cpp.inc"
       >();
-
+#ifndef TRITON_BUILD_ASCEND
   addInterfaces<TritonInlinerInterface>();
+#endif
 }
 
 #include "TritonDistributed/Dialect/Distributed/IR/DistributedEnums.cpp.inc"

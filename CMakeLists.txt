@@ -15,17 +15,26 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 project(triton CXX C)
 include(CTest)
 
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton/cmake")
-
 # Options
+option(TRITON_BUILD_ASCEND "Build the Triton Ascend" OFF)
 option(TRITON_BUILD_PYTHON_MODULE "Build Python Triton bindings" OFF)
-option(TRITON_BUILD_PROTON "Build the Triton Proton profiler" ON)
+option(TRITON_BUILD_PROTON "Build the Triton Proton profiler" OFF)
 option(TRITON_BUILD_DISTRIBUTED "Build the Triton Distributed" ON)
 option(USE_TRITON_DISTRIBUTED_AOT "Build the Triton Distributed with AOT" OFF)
 option(TRITON_BUILD_UT "Build C++ Triton Unit Tests" ON)
 option(TRITON_BUILD_WITH_CCACHE "Build with ccache (if available)" ON)
 set(TRITON_CODEGEN_BACKENDS "" CACHE STRING "Enable different codegen backends")
 option(TRITON_USE_MACA "Build the Triton Distributed with MACA backend" OFF)
+
+if(TRITON_BUILD_ASCEND)
+add_compile_definitions(TRITON_BUILD_ASCEND=1)
+endif()
+
+if(TRITON_BUILD_ASCEND)
+  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton-ascend/cmake")
+else()
+  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton/cmake")
+endif()
 
 if(TRITON_BUILD_WITH_CCACHE)
   find_program(CCACHE_PROGRAM ccache)
@@ -85,7 +94,12 @@ if(TRITON_BUILD_UT)
 endif()
 
 # Compiler flags
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton/include)
+if(TRITON_BUILD_ASCEND)
+  include_directories(${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton-ascend/include)
+else()
+  include_directories(${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton/include)
+endif()
+
 if(NOT MSVC)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D__STDC_FORMAT_MACROS  -fPIC -std=gnu++17")
 else()
@@ -155,23 +169,40 @@ endif()
 
 include_directories(${PROJECT_SOURCE_DIR}/include)
 include_directories(${PROJECT_BINARY_DIR}/include)
-include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton)
+if(TRITON_BUILD_ASCEND)
+  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend)
+else()
+  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton)
+endif()
 include_directories(${MLIR_INCLUDE_DIRS})
 include_directories(${LLVM_INCLUDE_DIRS})
-include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/include)
-include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton/include) # Tablegen'd files
-include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/third_party)
-include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton/third_party) # Tablegen'd files
-# backend
-include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/third_party/amd/include)
-include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/third_party/nvidia/include)
+if(TRITON_BUILD_ASCEND)
+  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/include)
+  include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton-ascend/include) # Tablegen'd files
+  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/third_party)
+  include_directories(${PROJECT_BINARY_DIR}/third_party) # Tablegen'd files
+else()
+  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/include)
+  include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton/include) # Tablegen'd files
+  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/third_party)
+  include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton/third_party) # Tablegen'd files
+  # backend
+  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/third_party/amd/include)
+  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/third_party/nvidia/include)
+endif()
 if(TRITON_USE_MACA)
   include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/third_party/metax/include)
 endif()
 
 # link_directories(${LLVM_LIBRARY_DIR})
-add_subdirectory(3rdparty/triton/include)
-add_subdirectory(3rdparty/triton/lib)
+if(TRITON_BUILD_ASCEND)
+  add_subdirectory(3rdparty/triton-ascend/include)
+  add_subdirectory(3rdparty/triton-ascend/lib)
+else()
+  add_subdirectory(3rdparty/triton/include)
+  add_subdirectory(3rdparty/triton/lib)
+endif()
+
 add_subdirectory(include)
 add_subdirectory(lib)
 
@@ -189,11 +220,19 @@ endif()
 # triton distributed
 if(TRITON_BUILD_PYTHON_MODULE)
   message(STATUS "Adding Python module for TritonDistributed")
+  find_package(pybind11 CONFIG REQUIRED HINTS "${Python3_SITELIB}")
+  include_directories(${Python3_INCLUDE_DIR})
+  include_directories(${pybind11_INCLUDE_DIR})
   set(PYTHON_DIST_SRC_PATH ${CMAKE_CURRENT_SOURCE_DIR}/python/src)
-  add_triton_plugin(TritonDistributed ${PYTHON_DIST_SRC_PATH}/triton_distributed.cc
-                                      ${PYTHON_DIST_SRC_PATH}/passes.cc
-                                      ${PYTHON_DIST_SRC_PATH}/ir.cc)
-  if(TRITON_USE_MACA)
+  if(TRITON_BUILD_ASCEND)
+    add_triton_plugin(TritonDistributed ${PYTHON_DIST_SRC_PATH}/triton_distributed.cc
+                                        ${PYTHON_DIST_SRC_PATH}/ir.cc)
+  else()
+    add_triton_plugin(TritonDistributed ${PYTHON_DIST_SRC_PATH}/triton_distributed.cc
+                                        ${PYTHON_DIST_SRC_PATH}/passes.cc
+                                        ${PYTHON_DIST_SRC_PATH}/ir.cc)
+  endif()
+  if(TRITON_USE_MACA OR TRITON_BUILD_ASCEND)
     target_link_libraries(TritonDistributed PRIVATE DistributedIR Python3::Module pybind11::headers)
   else()
     target_link_libraries(TritonDistributed PRIVATE DistributedIR SIMTIR ProtonIR Python3::Module pybind11::headers)
@@ -202,12 +241,15 @@ endif()
 
 if(TRITON_BUILD_PYTHON_MODULE)
   message(STATUS "Adding Python module")
-  set(PYTHON_SRC_PATH ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton/python/src)
+  if(TRITON_BUILD_ASCEND)
+    set(PYTHON_SRC_PATH ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton-ascend/python/src)
+  else()
+    set(PYTHON_SRC_PATH ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton/python/src)
+  endif()
   include_directories(${PYTHON_SRC_PATH})
 
   # Python Interpreter is used to run lit tests
   find_package(Python3 REQUIRED COMPONENTS Development.Module Interpreter)
-  find_package(pybind11 CONFIG REQUIRED HINTS "${Python3_SITELIB}")
 
   if (DEFINED TRITON_PLUGIN_DIRS)
     foreach(PLUGIN_DIR ${TRITON_PLUGIN_DIRS})
@@ -237,7 +279,7 @@ if(TRITON_BUILD_PYTHON_MODULE)
     add_subdirectory(csrc)
   endif()
   # build proton dialect
-  if(NOT TRITON_USE_MACA)
+  if(NOT TRITON_USE_MACA AND NOT TRITON_BUILD_ASCEND)
     list(APPEND TRITON_PLUGIN_NAMES "proton")
     add_subdirectory(3rdparty/triton/third_party/proton/dialect)
   endif()
@@ -330,6 +372,13 @@ if(TRITON_BUILD_PYTHON_MODULE)
                     ${PYTHON_SRC_PATH}/passes.cc
                     ${PYTHON_SRC_PATH}/interpreter.cc
                     ${PYTHON_SRC_PATH}/llvm.cc)
+  elseif(TRITON_BUILD_ASCEND)
+    add_library(triton SHARED ${PYTHON_SRC_PATH}/main.cc
+                    ${PYTHON_SRC_PATH}/ir.cc
+                    ${PYTHON_SRC_PATH}/../triton/extension/buffer/src/buffer_ir.cc
+                    ${PYTHON_SRC_PATH}/passes.cc
+                    ${PYTHON_SRC_PATH}/interpreter.cc
+                    ${PYTHON_SRC_PATH}/llvm.cc)
   else()
     add_library(triton SHARED ${PYTHON_SRC_PATH}/main.cc
                     ${PYTHON_SRC_PATH}/ir.cc
@@ -389,9 +438,14 @@ endif()
 
 find_package(Threads REQUIRED)
 
-add_subdirectory(3rdparty/triton/third_party/f2reduce)
-add_subdirectory(3rdparty/triton/bin)
-add_subdirectory(3rdparty/triton/test)
+if(TRITON_BUILD_ASCEND)
+  add_subdirectory(3rdparty/triton-ascend/third_party/f2reduce)
+  add_subdirectory(3rdparty/triton-ascend/bin)
+else()
+  add_subdirectory(3rdparty/triton/third_party/f2reduce)
+  add_subdirectory(3rdparty/triton/bin)
+  add_subdirectory(3rdparty/triton/test)
+endif()
 
 if(TRITON_BUILD_UT)
   add_subdirectory(3rdparty/triton/unittest)

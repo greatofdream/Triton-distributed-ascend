@@ -1,2 +1,4 @@
 add_subdirectory(Distributed)
-add_subdirectory(SIMT)
+if (NOT TRITON_BUILD_ASCEND)
+    add_subdirectory(SIMT)
+endif()
