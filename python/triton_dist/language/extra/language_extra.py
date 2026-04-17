@@ -22,7 +22,7 @@
 # SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #
 ################################################################################
-from triton_dist.utils import is_cuda, is_hip, is_maca
+from triton_dist.utils import is_ascend, is_cuda, is_hip, is_maca
 from triton_dist.language import vector
 from triton.language import core
 from .utils import ModuleProxy
@@ -37,6 +37,10 @@ if is_hip():
 if is_maca():
     import triton_dist.language.extra.maca.language_extra as maca_language_extra
     proxy_list.append((is_maca, maca_language_extra))
+if is_ascend():
+    import triton_dist.language.extra.ascend.language_extra as ascend_language_extra
+
+    proxy_list.append((is_ascend, ascend_language_extra))
 
 _extra_module = ModuleProxy(proxy_list)
 

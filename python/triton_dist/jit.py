@@ -32,11 +32,13 @@ import re
 import warnings
 
 import triton
-from triton_dist.utils import is_cuda, is_hip, is_maca, HIP_CHECK
+from triton_dist.utils import is_ascend, is_cuda, is_hip, is_maca, HIP_CHECK
 if is_cuda():
     from triton.runtime.errors import PTXASError
 from triton.runtime.jit import JITFunction, KernelInterface
-from triton import knobs
+
+if not is_ascend():
+    from triton import knobs
 
 T = TypeVar("T")
 
