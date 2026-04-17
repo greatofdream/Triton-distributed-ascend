@@ -181,6 +181,8 @@ if(TRITON_BUILD_ASCEND)
   include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton-ascend/include) # Tablegen'd files
   include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/third_party)
   include_directories(${PROJECT_BINARY_DIR}/third_party) # Tablegen'd files
+  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/third_party/ascend/AscendNPU-IR/bishengir/include)
+  include_directories(${PROJECT_BINARY_DIR}/third_party/ascend/AscendNPU-IR/bishengir/include) # Tablegen'd files
 else()
   include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/include)
   include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton/include) # Tablegen'd files
@@ -226,6 +228,7 @@ if(TRITON_BUILD_PYTHON_MODULE)
   set(PYTHON_DIST_SRC_PATH ${CMAKE_CURRENT_SOURCE_DIR}/python/src)
   if(TRITON_BUILD_ASCEND)
     add_triton_plugin(TritonDistributed ${PYTHON_DIST_SRC_PATH}/triton_distributed.cc
+                                        ${PYTHON_DIST_SRC_PATH}/ascend_passes.cc
                                         ${PYTHON_DIST_SRC_PATH}/ir.cc)
   else()
     add_triton_plugin(TritonDistributed ${PYTHON_DIST_SRC_PATH}/triton_distributed.cc

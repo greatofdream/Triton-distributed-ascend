@@ -1,0 +1,515 @@
+diff --git a/python/triton/compiler/code_generator.py b/python/triton/compiler/code_generator.py
+index 53b5de3..fd95e7e 100644
+--- a/python/triton/compiler/code_generator.py
++++ b/python/triton/compiler/code_generator.py
+@@ -13,7 +13,7 @@ from triton.extension.buffer.language import core as bl
+ from triton.extension.buffer.language.builder import setup_unified_builder_with_buffer_builder
+
+ from .. import language
+-from .._C.libtriton import ir, buffer_ir
++from .._C.libtriton import ir, buffer_ir, distributed
+ from .._C.libtriton.ascend import ir as ascend_ir
+ from ..language import constexpr, tensor, str_to_ty
+ from ..language.core import _unwrap_if_constexpr, nv_tma_desc_type, _value
+@@ -216,6 +216,7 @@ class CodeGenerator(ast.NodeVisitor):
+             self.builder = ir.builder(context, compile_mode="simt")
+         else:
+             self.builder = ir.builder(context, compile_mode="simd")
++        self.builder = distributed.ir.DistributedOpBuilder(context)
+         self.file_name = file_name
+         # node.lineno starts from 1, so we need to subtract 1
+         self.begin_line = begin_line - 1
+diff --git a/python/triton/compiler/compiler.py b/python/triton/compiler/compiler.py
+index 902f5ad..0d04a95 100644
+--- a/python/triton/compiler/compiler.py
++++ b/python/triton/compiler/compiler.py
+@@ -1,7 +1,7 @@
+ from __future__ import annotations
+ import hashlib
+ import json
+-from .._C.libtriton import get_cache_invalidating_env_vars, ir, buffer_ir
++from .._C.libtriton import get_cache_invalidating_env_vars, ir, buffer_ir, distributed
+ from .._C.libtriton.ascend import ir as ascend_ir
+ from ..backends import backends
+ from ..backends.compiler import GPUTarget, AttrsDescriptor
+@@ -273,6 +273,7 @@ def compile(src, target=None, options=None, _env_vars=None):
+         first_stage += 1
+     context = ir.context()
+     ir.load_dialects(context)
++    distributed.ir.load_dialects(context)
+     buffer_ir.load_dialects(context)
+     ascend_ir.load_dialects(context)
+     backend.load_dialects(context)
+diff --git a/third_party/ascend/backend/compiler.py b/third_party/ascend/backend/compiler.py
+index b4a2c57..f7838c8 100644
+--- a/third_party/ascend/backend/compiler.py
++++ b/third_party/ascend/backend/compiler.py
+@@ -31,7 +31,7 @@ from pathlib import Path
+ from types import ModuleType
+ from typing import Any, Dict, Optional, Tuple, Union
+
+-from triton._C.libtriton import ir, passes, ascend
++from triton._C.libtriton import ir, passes, ascend, distributed
+ from triton.backends.ascend.utils import (
+     _check_bishengir_api_change,
+     _check_bishengir_able_save_ir,
+@@ -113,6 +113,7 @@ def ttir_to_linalg(mod, metadata, opt, *, named_ops=False):
+             auto_blockify_size = 1
+         pm = ir.pass_manager(mod.context)
+         pm.enable_debug()
++        distributed.ascend_passes.ttgpuir.add_convert_triton_distributed_to_hivm(pm)
+         ascend.passes.ttir.add_auto_blockify(
+             pm,
+             auto_blockify_size
+@@ -308,7 +309,7 @@ def _parse_linalg_metadata(linalg: str, metadata: dict):
+     PARALLEL_MODE_REGEX = r'parallel_mode\s*=\s*"([^"]+)"'
+
+     # Example: func.func @gather_sorted_kernel(%arg0: ...) -> gather_sorted_kernel
+-    KERNEL_NAME_REGEX = r"func\.func\s+@(\w+)"
++    KERNEL_NAME_REGEX = r"func\.func(?:\s+public)?\s+@(\w+)"
+
+     # Example: %arg1: memref<?xf32> {tt.divisibility = 16 : i32, tt.tensor_kind = 0 : i32} -> ('1', '0')
+     TENSOR_KIND_REGEX = r'%arg(\d+):[^,)]*?\{[^}]*?tt\.tensor_kind\s*=\s*([^:\s}]+)\s*:[^}]*?\}'
+diff --git a/third_party/ascend/backend/driver.py b/third_party/ascend/backend/driver.py
+index e3544bd..5720f9b 100644
+--- a/third_party/ascend/backend/driver.py
++++ b/third_party/ascend/backend/driver.py
+@@ -573,13 +573,7 @@ static inline DevicePtrInfo getPointer(PyObject *obj, int idx) {
+     aclError status = aclrtPointerGetAttributes(ptr_info.dev_ptr, &attributes);
+
+     if (status == ACL_SUCCESS) {
+-      if (attributes.location.type != ACL_MEM_LOCATION_TYPE_DEVICE && attributes.location.type != 4) {
+-        Py_DECREF(ret);
+-        PyErr_Format(PyExc_ValueError,
+-                     "Pointer argument (at %d) cannot be accessed from Triton (cpu tensor?)", idx);
+-        ptr_info.valid = false;
+-        return ptr_info;
+-      }
++
+     } else {
+       Py_DECREF(ret);
+       PyErr_Format(PyExc_RuntimeError,
+diff --git a/bin/CMakeLists.txt b/bin/CMakeLists.txt
+index b01bd6f9..3f5ff0ad 100644
+--- a/bin/CMakeLists.txt
++++ b/bin/CMakeLists.txt
+@@ -2,6 +2,11 @@ get_property(dialect_libs GLOBAL PROPERTY MLIR_DIALECT_LIBS)
+ get_property(conversion_libs GLOBAL PROPERTY MLIR_CONVERSION_LIBS)
+ get_property(triton_libs GLOBAL PROPERTY TRITON_LIBS)
+
++include_directories(
++ 	${PROJECT_SOURCE_DIR}/third_party/ascend/AscendNPU-IR/bishengir/include
++ 	${PROJECT_BINARY_DIR}/third_party/ascend/AscendNPU-IR/bishengir/include
++)
++
+ add_llvm_executable(triton-opt triton-opt.cpp PARTIAL_SOURCES_INTENDED)
+
+ # TODO: what's this?
+diff --git a/third_party/ascend/include/TritonToLinalg/BlockPtrAnalysis.h b/third_party/ascend/include/TritonToLinalg/BlockPtrAnalysis.h
+index 23005dce..ac83a059 100644
+--- a/third_party/ascend/include/TritonToLinalg/BlockPtrAnalysis.h
++++ b/third_party/ascend/include/TritonToLinalg/BlockPtrAnalysis.h
+@@ -22,11 +22,11 @@
+
+ #ifndef TRITON_ANALYSIS_BLOCKPTRANALYSIS_H
+ #define TRITON_ANALYSIS_BLOCKPTRANALYSIS_H
+-
++#include "bishengir/Dialect/HIVM/IR/HIVM.h"
+ #include "mlir/Dialect/Arith/IR/Arith.h"
++#include "mlir/Dialect/Linalg/IR/Linalg.h"
+ #include "mlir/Dialect/MemRef/IR/MemRef.h"
+ #include "mlir/Dialect/SCF/IR/SCF.h"
+-#include "mlir/Dialect/Linalg/IR/Linalg.h"
+
+ #include "mlir/IR/Builders.h"
+ #include "mlir/IR/BuiltinOps.h"
+@@ -262,6 +262,9 @@ public:
+                         ConversionPatternRewriter &rewriter,
+                         const llvm::SmallDenseMap<Value, BlockData> &known);
+
++  static void parseCustomOp(hivm::CustomOp op, BlockData &data, const Location &loc, ConversionPatternRewriter &rewriter,
++                          const llvm::SmallDenseMap<Value, BlockData> &known, unsigned resultIdx);
++
+   static void rewriteAddPtr(triton::AddPtrOp op,
+                             triton::AddPtrOp::Adaptor &adaptor,
+                             ConversionPatternRewriter &rewriter,
+@@ -276,6 +279,8 @@ public:
+                                ConversionPatternRewriter &rewriter,
+                                llvm::SmallDenseMap<Value, BlockData> &known);
+
++  static void rewriteCustomOp(hivm::CustomOp op, hivm::CustomOp::Adaptor &adaptor, ConversionPatternRewriter &rewriter);
++
+   template <typename T>
+   static std::enable_if_t<std::is_same_v<T, scf::YieldOp> ||
+                           std::is_same_v<T, scf::ConditionOp>>
+diff --git a/third_party/ascend/include/TritonToUnstructure/OffsetAnalysis.h b/third_party/ascend/include/TritonToUnstructure/OffsetAnalysis.h
+index 1ce8cca2..6c7dab25 100644
+--- a/third_party/ascend/include/TritonToUnstructure/OffsetAnalysis.h
++++ b/third_party/ascend/include/TritonToUnstructure/OffsetAnalysis.h
+@@ -22,13 +22,14 @@
+
+ #ifndef TRITON_ANALYSIS_OFFSETANALYSIS_H
+ #define TRITON_ANALYSIS_OFFSETANALYSIS_H
+-
++#include "bishengir/Dialect/HIVM/IR/HIVM.h"
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+
+ #include "mlir/IR/BuiltinOps.h"
+ #include "mlir/IR/OpDefinition.h"
+ #include "mlir/IR/PatternMatch.h"
+ #include "mlir/IR/Value.h"
++#include "mlir/Transforms/DialectConversion.h"
+ #include "triton/Dialect/Triton/IR/Dialect.h"
+ #include "llvm/ADT/DenseMap.h"
+ #include "llvm/ADT/STLExtras.h"
+@@ -267,6 +268,9 @@ void parseInsert(tensor::InsertOp op, const Location &loc,
+ void parseIntToPtr(triton::IntToPtrOp op, const Location &loc,
+                    RewriterBase &rewriter,
+                    llvm::DenseMap<Value, PtrOffsetInfo> &offsetMap);
++
++void parseCustomOp(hivm::CustomOp op, const Location &loc, RewriterBase &rewriter,
++                 llvm::DenseMap<Value, PtrOffsetInfo> &offsetMap, unsigned resultIdx);
+ } // namespace triton
+
+ } // namespace mlir
+diff --git a/third_party/ascend/include/Utils/Utils.h b/third_party/ascend/include/Utils/Utils.h
+index b05fcf5f..81c09595 100644
+--- a/third_party/ascend/include/Utils/Utils.h
++++ b/third_party/ascend/include/Utils/Utils.h
+@@ -30,6 +30,7 @@
+ #include "mlir/Dialect/Utils/StructuredOpsUtils.h"
+ #include "mlir/IR/OpDefinition.h"
+ #include "mlir/IR/Operation.h"
++#include "mlir/IR/PatternMatch.h"
+ #include "mlir/Transforms/DialectConversion.h"
+ #include "triton/Dialect/Triton/IR/Dialect.h"
+ #include "llvm/ADT/ArrayRef.h"
+@@ -37,6 +38,7 @@
+
+ #include <functional>
+ #include <optional>
++#include <string>
+
+ namespace mlir {
+
+@@ -45,6 +47,8 @@ namespace ConverterUtils {
+ const std::string GeneratedByMakeTensorPtrTAG = "GeneratedByMakeTensorPtr";
+ const std::string discreteMaskAttrName = "DiscreteMask";
+ const std::string discreteAttrName = "DiscreteMemAccess";
++const std::string continuousAttrName = "ContinuousMemAccess";
++const std::string customSrcPtrIndexAttrName = "SrcPtrIndex";
+
+ bool isaPermutedMemRefType(MemRefType);
+
+@@ -256,6 +260,8 @@ Value convertToIndexIfNeeded(Value intValue, const Location &loc, OpBuilder &b);
+ RankedTensorType getExtractSlicedType(ArrayRef<OpFoldResult> shape,
+                                       const llvm::SmallBitVector &droppedDims,
+                                       Type elemType);
++
++bool checkStructureAnnotated(Operation* op, RewriterBase& rewriter);
+ } // namespace mlir
+
+ #endif // TRITONNPU_UTILS_UTILS_H
+diff --git a/third_party/ascend/lib/TritonToLinalg/BlockPtrAnalysis.cpp b/third_party/ascend/lib/TritonToLinalg/BlockPtrAnalysis.cpp
+index adf756c9..0902931a 100644
+--- a/third_party/ascend/lib/TritonToLinalg/BlockPtrAnalysis.cpp
++++ b/third_party/ascend/lib/TritonToLinalg/BlockPtrAnalysis.cpp
+@@ -27,9 +27,9 @@
+ #include "bishengir/Dialect/Annotation/IR/Annotation.h"
+ #include "bishengir/Dialect/HIVM/IR/HIVM.h"
+
+-#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "mlir/Dialect/Arith/Utils/Utils.h"
++#include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+ #include "mlir/Dialect/MemRef/IR/MemRef.h"
+ #include "mlir/Dialect/Tensor/IR/Tensor.h"
+ #include "mlir/Dialect/Utils/StaticValueUtils.h"
+@@ -41,7 +41,10 @@
+ #include "mlir/IR/IRMapping.h"
+ #include "mlir/IR/OpDefinition.h"
+ #include "mlir/IR/OperationSupport.h"
++#include "mlir/IR/Types.h"
++#include "mlir/IR/ValueRange.h"
+ #include "mlir/Transforms/DialectConversion.h"
++#include "triton/Dialect/Triton/IR/Types.h"
+
+ #include "llvm/ADT/SmallVector.h"
+ #include "llvm/ADT/SmallVectorExtras.h"
+@@ -421,11 +424,12 @@ void BlockDataParser::parse(
+         parseTensorPtr(advanceOp, data, loc, rewriter, known);
+       } else if (auto intToPtrOp = dyn_cast<triton::IntToPtrOp>(op)) {
+         data.setSource(remappedPtr);
++      } else if (auto customOp = dyn_cast<hivm::CustomOp>(op)) {
++        data.setSource(remappedPtr);
+       } else {
+         LLVM_DEBUG({ llvm::dbgs() << operand << "\n"; });
+-        llvm_unreachable(
+-            "Unexpected operand defining operation, a scalar "
+-            "pointer can only be produced by AddPtrOp or direct block ptr");
++        llvm_unreachable("Unexpected operand defining operation, a scalar "
++                         "pointer can only be produced by AddPtrOp or direct block ptr or hivm CustomOp");
+       }
+     } else {
+       data.setSource(remappedPtr);
+@@ -482,12 +486,17 @@ void BlockDataParser::parse(
+     parseFill(fillOp, data, loc, rewriter, known);
+   } else if (auto selectOp = operand.getDefiningOp<arith::SelectOp>()){
+     parseSelect(selectOp, data, loc, rewriter, known);
++  } else if (auto customOp = operand.getDefiningOp<hivm::CustomOp>()) {
++    auto opResult = dyn_cast<OpResult>(operand);
++    assert(opResult && "Expected operand to be an OpResult");
++    unsigned resultIdx = opResult.getResultNumber();
++    parseCustomOp(customOp, data, loc, rewriter, known, resultIdx);
+   } else if (auto genericOp = operand.getDefiningOp<linalg::GenericOp>()) {
+     if (genericOp->hasAttr("tt.from_make_range")) {
+-      parseLinalgGenericFromMakeRange(genericOp, data, loc, rewriter, known);
++        parseLinalgGenericFromMakeRange(genericOp, data, loc, rewriter, known);
+     } else {
+-      operand.dump();
+-      llvm_unreachable("encountered AddPtrOp produced by unsupported operation");
++        operand.dump();
++        llvm_unreachable("encountered AddPtrOp produced by unsupported operation");
+     }
+   } else if (auto atomicRMWOp = operand.getDefiningOp<triton::AtomicRMWOp>()) {
+     parseAtomicRmw(atomicRMWOp, data, loc, rewriter, known);
+@@ -1002,6 +1011,18 @@ void parseIndirectLoad(OpTy op, BlockData &data, const Location &loc,
+   data.setSource(opRes);
+ }
+
++void BlockDataParser::parseCustomOp(hivm::CustomOp op, BlockData &data, const Location &loc,
++                                  ConversionPatternRewriter &rewriter,
++                                  const llvm::SmallDenseMap<Value, BlockData> &known, unsigned resultIdx)
++{
++  auto srcValArrayAttr = op->getAttrOfType<DenseI32ArrayAttr>(ConverterUtils::customSrcPtrIndexAttrName);
++  assert(srcValArrayAttr && "structure hivm.custom op should present src tensor<tt.ptr>");
++  auto srcValArray = srcValArrayAttr.asArrayRef();
++  assert(srcValArray[resultIdx] != -1 && "tensor<tt.ptr> result should map to src tensor<tt.ptr>");
++  parse(op->getOperand(srcValArray[resultIdx]), data, loc, rewriter, known);
++  data.setSource(rewriter.getRemappedValue(op->getResult(resultIdx)));
++}
++
+ void BlockDataParser::parseFill(linalg::FillOp op, BlockData &data,
+                                 const Location &loc,
+                                 ConversionPatternRewriter &rewriter,
+@@ -1227,6 +1248,45 @@ OpFoldResult accumulatePotentialOffsetOnBase(
+   return offset;
+ }
+
++void BlockDataParser::rewriteCustomOp(hivm::CustomOp op, hivm::CustomOp::Adaptor &adaptor,
++                                      ConversionPatternRewriter &rewriter)
++{
++    auto ip = rewriter.saveInsertionPoint();
++    rewriter.setInsertionPoint(op);
++    auto loc = op.getLoc();
++    llvm::SmallVector<Value> newOutputs;
++    for (auto out : op.getOutputs()) {
++        auto tensorTy = llvm::cast<RankedTensorType>(out.getType());
++        if(llvm::isa<triton::PointerType>(tensorTy.getElementType())){
++          // simd library shouldn't output tensor<tt.ptr>
++          // after rewrite, delete the tensor<tt.ptr> output value
++          continue;
++        }
++        newOutputs.emplace_back(rewriter.getRemappedValue(out));
++    }
++    llvm::SmallVector<Type> resultTypes;
++    for (auto ty : op->getResultTypes()) {
++        if (auto ptrTy = llvm::dyn_cast<triton::PointerType>(ty)) {
++            resultTypes.emplace_back(MemRefType::get({ShapedType::kDynamic}, ptrTy.getPointeeType()));
++            continue;
++        }
++        if (auto tensorTy = llvm::dyn_cast<RankedTensorType>(ty)) {
++            if (auto ptrTy = llvm::dyn_cast<triton::PointerType>(tensorTy.getElementType())) {
++                resultTypes.emplace_back(MemRefType::get(tensorTy.getShape(), ptrTy.getPointeeType()));
++                continue;
++            }
++        }
++        resultTypes.emplace_back(ty);
++    }
++    auto newCustomOp = rewriter.create<hivm::CustomOp>(loc, resultTypes, op.getName(), adaptor.getInputs(), newOutputs,
++                                                       adaptor.getTempBuffers());
++    auto operandSegmentSizesAttr = newCustomOp->getAttr("operandSegmentSizes");
++    newCustomOp->setAttrs(op->getAttrs());
++    newCustomOp->setAttr("operandSegmentSizes", operandSegmentSizesAttr);
++    rewriter.replaceOp(op, newCustomOp.getResults());
++    rewriter.restoreInsertionPoint(ip);
++}
++
+ // Design for load/store boundary_check.
+ memref::ReinterpretCastOp
+ createRedundantOp(triton::MakeTensorPtrOp op,
+@@ -2116,7 +2176,10 @@ void BlockDataParser::rewriteLoopOp(
+   // in the loop body, so we can take advantage of the states we built up
+   for (auto *region : newOp.getLoopRegions()) {
+     for (auto &bodyOp : region->getOps()) {
+-      if (auto addptrOp = dyn_cast<triton::AddPtrOp>(bodyOp)) {
++      if (auto customOp = dyn_cast<hivm::CustomOp>(bodyOp)) {
++        auto adaptor = hivm::CustomOp::Adaptor(customOp);
++        rewriteCustomOp(customOp, adaptor, rewriter);
++      } else if (auto addptrOp = dyn_cast<triton::AddPtrOp>(bodyOp)) {
+         // FIXME: Constructed adaptor here does not hold the transformed op info.
+         auto adaptor = triton::AddPtrOp::Adaptor(addptrOp);
+         rewriteAddPtr(addptrOp, adaptor, rewriter, known);
+diff --git a/third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp b/third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp
+index 3c119b9d..a547e49d 100644
+--- a/third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp
++++ b/third_party/ascend/lib/TritonToLinalg/TritonToLinalgPass.cpp
+@@ -22,6 +22,7 @@
+  */
+
+ #include "ascend/include/TritonToLinalg/TritonToLinalgPass.h"
++#include "TritonToLinalg/BlockPtrAnalysis.h"
+ #include "ascend/include/TritonToLinalg/ArgMinMaxConverter.h"
+ #include "ascend/include/TritonToLinalg/FunctionConverter.h"
+ #include "ascend/include/TritonToLinalg/LoadStoreConverter.h"
+@@ -36,12 +37,14 @@
+ #include "ascend/include/Utils/InterleaveOptimization.h"
+ #include "ascend/include/Utils/Utils.h"
+
++#include "bishengir/Dialect/HFusion/IR/HFusion.h"
+ #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+ #include "mlir/Dialect/Func/IR/FuncOps.h"
+ #include "mlir/Dialect/SCF/IR/SCF.h"
+-#include "bishengir/Dialect/HFusion/IR/HFusion.h"
+ #include "mlir/IR/Builders.h"
+ #include "mlir/IR/Operation.h"
++#include "mlir/IR/TypeRange.h"
++#include "mlir/IR/Types.h"
+ #include "mlir/Interfaces/SideEffectInterfaces.h"
+
+ #include "triton/Dialect/Triton/IR/Dialect.h"
+@@ -97,10 +100,7 @@ public:
+   matchAndRewrite(hivm::CustomOp op, OpAdaptor adaptor,
+                   ConversionPatternRewriter &rewriter) const override
+   {
+-    auto res_types = adaptor.getOutputs().getTypes();
+-    auto new_op = rewriter.create<hivm::CustomOp>(
+-      op->getLoc(), res_types, adaptor.getOperands(), op->getAttrs());
+-    rewriter.replaceOp(op, new_op);
++    BlockDataParser::rewriteCustomOp(op, adaptor, rewriter);
+     return success();
+   }
+ };
+diff --git a/third_party/ascend/lib/TritonToLinalg/UseAnalysis.cpp b/third_party/ascend/lib/TritonToLinalg/UseAnalysis.cpp
+index 41bedb9c..3c553e75 100644
+--- a/third_party/ascend/lib/TritonToLinalg/UseAnalysis.cpp
++++ b/third_party/ascend/lib/TritonToLinalg/UseAnalysis.cpp
+@@ -544,6 +544,12 @@ LogicalResult triton::runUseAnalysis(triton::FuncOp &funcOp) {
+       op->removeAttr("MetaUse");
+     }
+   });
++  // hivm.custom present library call, shouldn't be metause
++  funcOp.walk([&](hivm::CustomOp op) {
++    if (isMetaUse(op)) {
++      op->removeAttr("MetaUse");
++    }
++  });
+   LLVM_DEBUG({
+     os << "[UseAnalysis] After post-process, funcOp is " << *funcOp << "\n";
+   });
+diff --git a/third_party/ascend/lib/TritonToUnstructure/OffsetAnalysis.cpp b/third_party/ascend/lib/TritonToUnstructure/OffsetAnalysis.cpp
+index 5bf938f6..16c6694d 100644
+--- a/third_party/ascend/lib/TritonToUnstructure/OffsetAnalysis.cpp
++++ b/third_party/ascend/lib/TritonToUnstructure/OffsetAnalysis.cpp
+@@ -23,8 +23,12 @@
+ #include "TritonToUnstructure/OffsetAnalysis.h"
+ #include "Utils/Utils.h"
+
++#include "bishengir/Dialect/Annotation/IR/Annotation.h"
+ #include "mlir/Dialect/Linalg/IR/Linalg.h"
++#include "mlir/IR/BuiltinAttributes.h"
++#include "triton/Dialect/Triton/IR/Types.h"
+
++#include "llvm/Support/Casting.h"
+ #include "llvm/Support/Debug.h"
+
+ #define DEBUG_TYPE "triton-offset-analysis"
+@@ -239,6 +243,11 @@ void parse(Value operand, const Location &loc, RewriterBase &rewriter,
+         parseExtractSlice(extractSliceOp, loc, rewriter, offsetMap);
+       } else if (auto insertSliceOp = dyn_cast<tensor::InsertSliceOp>(defOp)) {
+         parseInsertSlice(insertSliceOp, loc, rewriter, offsetMap);
++      } else if (auto customOp = dyn_cast<hivm::CustomOp>(defOp)) {
++        auto opResult = dyn_cast<OpResult>(operand);
++        assert(opResult && "Expected operand to be an OpResult");
++        unsigned resultIdx = opResult.getResultNumber();
++        parseCustomOp(customOp, loc, rewriter, offsetMap, resultIdx);
+       }
+     }
+   } else if (auto blockArgument = dyn_cast<BlockArgument>(operand)) {
+@@ -1156,5 +1165,40 @@ void parseIntToPtr(triton::IntToPtrOp op, const Location &loc,
+   offsetMap[dst].setScalarLike(true);
+ }
+
++void parseCustomOp(hivm::CustomOp op, const Location &loc, RewriterBase &rewriter,
++                 llvm::DenseMap<Value, PtrOffsetInfo> &offsetMap, unsigned int resultIdx)
++{
++    for (auto operand : op.getInputs()) {
++        parse(operand, op->getLoc(), rewriter, offsetMap);
++    }
++    auto dst = op->getResult(resultIdx);
++    offsetMap[dst] = PtrOffsetInfo();
++    auto tensorType = dyn_cast<RankedTensorType>(dst.getType());
++    if (!tensorType) {
++        if (isa<triton::PointerType>(dst.getType())) {
++            offsetMap[dst].setPtr(dst);
++            offsetMap[dst].setZeroOffset();
++        } else if (isa<IntegerType>(dst.getType())) {
++            offsetMap[dst].setOffset(dst);
++        } else {
++            emitError(loc) << "Unsupported return type for hivm.custom: " << dst.getType();
++        }
++        return;
++    }
++    if(llvm::isa<triton::PointerType>(tensorType.getElementType())){
++      if (checkStructureAnnotated(op, rewriter)) {
++        auto srcValArrayAttr = op->getAttrOfType<DenseI32ArrayAttr>(ConverterUtils::customSrcPtrIndexAttrName);
++        assert(srcValArrayAttr && "structure hivm.custom op should present src tensor<tt.ptr>");
++        auto srcValArray = srcValArrayAttr.asArrayRef();
++        assert(srcValArray[resultIdx] != -1 && "tensor<tt.ptr> result should map to src tensor<tt.ptr>");
++        auto srcOffsetInfo = offsetMap[op->getOperand(srcValArray[resultIdx])];
++        offsetMap[dst] = srcOffsetInfo;
++        return;
++      }
++      emitError(loc) << "Unsupported return unstructure RankedTensor of tt.ptr for hivm.custom: " << dst;
++    }
++    offsetMap[dst].setUnstructured(tensorType.getRank());
++}
++
+ } // namespace triton
+ } // namespace mlir
+diff --git a/third_party/ascend/lib/Utils/Utils.cpp b/third_party/ascend/lib/Utils/Utils.cpp
+index 9e45aadf..12116f5a 100644
+--- a/third_party/ascend/lib/Utils/Utils.cpp
++++ b/third_party/ascend/lib/Utils/Utils.cpp
+@@ -22,6 +22,7 @@
+
+ #include "ascend/include/Utils/Utils.h"
+
++#include "bishengir/Dialect/Annotation/IR/Annotation.h"
+ #include "mlir/Dialect/Arith/IR/Arith.h"
+ #include "mlir/Dialect/Linalg/IR/Linalg.h"
+ #include "mlir/Dialect/MemRef/IR/MemRef.h"
+@@ -34,6 +35,7 @@
+ #include "mlir/IR/Diagnostics.h"
+ #include "mlir/IR/OpDefinition.h"
+ #include "mlir/IR/Operation.h"
++#include "mlir/IR/PatternMatch.h"
+ #include "mlir/IR/Value.h"
+ #include "mlir/Transforms/DialectConversion.h"
+
+@@ -1306,4 +1308,15 @@ RankedTensorType getExtractSlicedType(ArrayRef<OpFoldResult> shape,
+   }
+   return RankedTensorType::get(targetShape, elemType);
+ }
++
++bool checkStructureAnnotated(Operation* op, RewriterBase& rewriter) {
++  return llvm::any_of(op->getUsers(), [&rewriter](Operation *user) {
++    auto annotationOp = dyn_cast<annotation::MarkOp>(user);
++    if (annotationOp && annotationOp->hasAttr(ConverterUtils::continuousAttrName)) {
++      rewriter.eraseOp(annotationOp);
++      return true;
++    }
++    return false;
++  });
++}
+ } // namespace mlir

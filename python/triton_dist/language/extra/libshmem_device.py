@@ -22,21 +22,33 @@
 # SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 #
 ################################################################################
-from .utils import ModuleProxy
-from triton_dist.utils import is_cuda, is_rocshmem, is_mori_shmem, is_maca
-import triton_dist.language.extra.cuda.libnvshmem_device as libnvshmem_device
-import triton_dist.language.extra.hip.librocshmem_device as librocshmem_device
-import triton_dist.language.extra.hip.libmori_shmem_device as libmori_shmem_device
-import triton_dist.language.extra.maca.libmxshmem_device as libmxshmem_device
-
 import sys
+from .utils import ModuleProxy
+from triton_dist.utils import is_ascend, is_cuda, is_rocshmem, is_mori_shmem, is_maca
 
-_shmem_module = ModuleProxy([
-    (is_cuda, libnvshmem_device),
-    (is_rocshmem, librocshmem_device),
-    (is_mori_shmem, libmori_shmem_device),
-    (is_maca, libmxshmem_device),
-])
+proxy_list = []
+if is_cuda():
+    import triton_dist.language.extra.cuda.libnvshmem_device as libnvshmem_device
+
+    proxy_list.append((is_cuda, libnvshmem_device))
+if is_rocshmem():
+    import triton_dist.language.extra.hip.librocshmem_device as librocshmem_device
+
+    proxy_list.append((is_rocshmem, librocshmem_device))
+if is_mori_shmem():
+    import triton_dist.language.extra.hip.libmori_shmem_device as libmori_shmem_device
+
+    proxy_list.append((is_mori_shmem, libmori_shmem_device))
+if is_maca():
+    import triton_dist.language.extra.maca.libmxshmem_device as libmxshmem_device
+
+    proxy_list.append((is_maca, libmxshmem_device))
+if is_ascend():
+    import triton_dist.language.extra.ascend.libaclshmem_device as libaclshmem_device
+
+    proxy_list.append((is_ascend, libaclshmem_device))
+
+_shmem_module = ModuleProxy(proxy_list)
 
 
 @_shmem_module.dispatch
@@ -85,8 +97,11 @@ def remote_mc_ptr(team, ptr):
 
 
 @_shmem_module.dispatch
-def barrier_all():
-    ...
+def barrier_all(): ...
+
+
+@_shmem_module.dispatch
+def barrier_all_vec(): ...
 
 
 @_shmem_module.dispatch

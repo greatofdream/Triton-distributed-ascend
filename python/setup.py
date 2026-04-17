@@ -138,8 +138,16 @@ class BackendInstaller:
         for file in ["compiler.py", "driver.py"]:
             assert os.path.exists(os.path.join(backend_path, file)), f"${file} does not exist in ${backend_path}"
 
-        install_dir = os.path.join(os.path.dirname(__file__), os.pardir, "3rdparty", "triton", "python", "triton",
-                                   "backends", backend_name)
+        install_dir = os.path.join(
+            os.path.dirname(__file__),
+            os.pardir,
+            "3rdparty",
+            "triton-ascend",
+            "python",
+            "triton",
+            "backends",
+            backend_name,
+        )
 
         dist_backend_path = None
         dist_language_dir = None
@@ -641,15 +649,22 @@ class CMakeBuild(build_ext):
         # python directories
         python_include_dir = sysconfig.get_path("platinclude")
         cmake_args = [
-            "-G", "Ninja",  # Ninja is much faster than make
-            "-DCMAKE_MAKE_PROGRAM=" +
-            ninja_dir,  # Pass explicit path to ninja otherwise cmake may cache a temporary path
-            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", "-DLLVM_ENABLE_WERROR=ON",
-            "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=" + extdir, "-DTRITON_BUILD_PYTHON_MODULE=ON",
-            "-DPython3_EXECUTABLE:FILEPATH=" + sys.executable, "-DPython3_INCLUDE_DIR=" + python_include_dir,
-            "-DTRITON_CODEGEN_BACKENDS=" + ';'.join([b.name for b in backends if not b.is_external]),
-            "-DTRITON_PLUGIN_DIRS=" + ';'.join([b.src_dir for b in backends if b.is_external]),
-            "-DTRITON_WHEEL_DIR=" + wheeldir
+            "-G",
+            "Ninja",  # Ninja is much faster than make
+            "-DCMAKE_MAKE_PROGRAM="
+            + ninja_dir,  # Pass explicit path to ninja otherwise cmake may cache a temporary path
+            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+            "-DLLVM_ENABLE_WERROR=ON",
+            "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=" + extdir,
+            "-DTRITON_BUILD_PYTHON_MODULE=ON",
+            "-DPython3_EXECUTABLE:FILEPATH=" + sys.executable,
+            "-DPython3_INCLUDE_DIR=" + python_include_dir,
+            "-DTRITON_CODEGEN_BACKENDS="
+            + ";".join([b.name for b in backends if not b.is_external]),
+            "-DTRITON_PLUGIN_DIRS="
+            + ";".join([b.src_dir for b in backends if b.is_external]),
+            "-DTRITON_WHEEL_DIR=" + wheeldir,
+            "-DLLVM_MAJOR_VERSION_20_COMPATIBLE=ON",
         ]
         if lit_dir is not None:
             cmake_args.append("-DLLVM_EXTERNAL_LIT=" + lit_dir)
@@ -808,7 +823,7 @@ class plugin_bdist_wheel(bdist_wheel):
 
     def run(self):
         add_links(external_only=False, materialization=False)
-        super().run()
+        bdist_wheel.run(self)
 
 
 class plugin_develop(develop):
@@ -914,6 +929,7 @@ def get_packages():
             "triton_dist/language/extra",
             "triton_dist/language/extra/cuda",
             "triton_dist/language/extra/hip",
+            "triton_dist/language/extra/ascend",
             "triton_dist/mega_triton_kernel",
             "triton_dist/function",
             "triton_dist/function/nvidia",

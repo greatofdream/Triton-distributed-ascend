@@ -1,2 +1,5 @@
+if (NOT TRITON_BUILD_ASCEND)
 add_subdirectory(TritonDistributedToLLVM)
 add_subdirectory(TritonDistributedToTritonGPU)
+endif()
+add_subdirectory(TritonDistributedToHIVM)
