@@ -2,6 +2,7 @@
 # Modification Copyright 2025 ByteDance Ltd. and/or its affiliates.
 ################################################################################
 import os
+import json
 import platform
 import re
 import contextlib
@@ -109,7 +110,9 @@ class BackendInstaller:
     def prepare(backend_name: str, backend_src_dir: str = None, is_external: bool = False):
         # Initialize submodule if there is one for in-tree backends.
         if not is_external:
-            root_dir = os.path.join(get_base_dir(), "3rdparty", "triton", "third_party")
+            root_dir = os.path.join(
+                get_base_dir(), "3rdparty", "triton-ascend", "third_party"
+            )
             assert backend_name in os.listdir(
                 root_dir), f"{backend_name} is requested for install but not present in {root_dir}"
 
@@ -585,6 +588,7 @@ class CMakeBuild(build_ext):
     def run(self):
         # We creates symbolic links for each file in backend separately. Since the nvshmem bitcode is moved to nvidia/lib,
         # it needs to be built first.
+        download_and_copy_dependencies()
         build_shmem()
         for ext in self.extensions:
             if isinstance(ext, CMakeExtension):
@@ -664,7 +668,7 @@ class CMakeBuild(build_ext):
             "-DTRITON_PLUGIN_DIRS="
             + ";".join([b.src_dir for b in backends if b.is_external]),
             "-DTRITON_WHEEL_DIR=" + wheeldir,
-            "-DLLVM_MAJOR_VERSION_20_COMPATIBLE=ON",
+            "-DLLVM_MAJOR_VERSION_22_COMPATIBLE=ON",
         ]
         if lit_dir is not None:
             cmake_args.append("-DLLVM_EXTERNAL_LIT=" + lit_dir)
@@ -741,8 +745,101 @@ class CMakeBuild(build_ext):
         subprocess.check_call(["cmake", "--build", "."] + build_args, cwd=cmake_dir)
         subprocess.check_call(["cmake", "--build", ".", "--target", "mlir-doc"], cwd=cmake_dir)
 
+        # Copy triton-mlir-opt tool to extdir for runtime use
+        # This tool is needed for converting MLIR to Bytecode
+        triton_mlir_opt_src = os.path.join(
+            cmake_dir, "3rdparty", "triton-ascend", "bin", "triton-mlir-opt"
+        )
+        if os.path.exists(triton_mlir_opt_src):
+            triton_mlir_opt_dst = os.path.join(extdir, "triton-mlir-opt")
+            shutil.copy2(triton_mlir_opt_src, triton_mlir_opt_dst)
+            # Make it executable (Unix-like systems)
+            if platform.system() != "Windows":
+                os.chmod(triton_mlir_opt_dst, 0o755)
+                # Strip debug symbols to reduce binary size (can reduce size by ~80%)
+                try:
+                    subprocess.check_call(["strip", "--strip-all", triton_mlir_opt_dst])
+                    print("Stripped triton-mlir-opt to reduce size")
+                except (subprocess.CalledProcessError, FileNotFoundError):
+                    # strip command not available or failed, continue without stripping
+                    pass
+            print(f"Copied triton-mlir-opt to {triton_mlir_opt_dst}")
 
-backends = [*BackendInstaller.copy([]), *BackendInstaller.copy_externals()]
+def download_and_copy_dependencies():
+    nvidia_version_path = os.path.join(
+        get_base_dir(),
+        "3rdparty",
+        "triton-ascend",
+        "cmake",
+        "nvidia-toolchain-version.json",
+    )
+    with open(nvidia_version_path, "r") as nvidia_version_file:
+        # parse this json file to get the version of the nvidia toolchain
+        NVIDIA_TOOLCHAIN_VERSION = json.load(nvidia_version_file)
+
+    exe_extension = sysconfig.get_config_var("EXE")
+    download_and_copy(
+        name="nvcc",
+        src_func=lambda system, arch, version: f"cuda_nvcc-{system}-{arch}-{version}-archive/bin/ptxas{exe_extension}",
+        dst_path="bin/ptxas",
+        variable="TRITON_PTXAS_PATH",
+        version=NVIDIA_TOOLCHAIN_VERSION["ptxas"],
+        url_func=lambda system, arch, version: f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/{system}-{arch}/cuda_nvcc-{system}-{arch}-{version}-archive.tar.xz",
+    )
+    download_and_copy(
+        name="cuobjdump",
+        src_func=lambda system, arch, version: f"cuda_cuobjdump-{system}-{arch}-{version}-archive/bin/cuobjdump{exe_extension}",
+        dst_path="bin/cuobjdump",
+        variable="TRITON_CUOBJDUMP_PATH",
+        version=NVIDIA_TOOLCHAIN_VERSION["cuobjdump"],
+        url_func=lambda system, arch, version: f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_cuobjdump/{system}-{arch}/cuda_cuobjdump-{system}-{arch}-{version}-archive.tar.xz",
+    )
+    download_and_copy(
+        name="nvdisasm",
+        src_func=lambda system, arch, version: f"cuda_nvdisasm-{system}-{arch}-{version}-archive/bin/nvdisasm{exe_extension}",
+        dst_path="bin/nvdisasm",
+        variable="TRITON_NVDISASM_PATH",
+        version=NVIDIA_TOOLCHAIN_VERSION["nvdisasm"],
+        url_func=lambda system, arch, version: f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvdisasm/{system}-{arch}/cuda_nvdisasm-{system}-{arch}-{version}-archive.tar.xz",
+    )
+    download_and_copy(
+        name="nvcc",
+        src_func=lambda system, arch, version: f"cuda_nvcc-{system}-{arch}-{version}-archive/include",
+        dst_path="include",
+        variable="TRITON_CUDACRT_PATH",
+        version=NVIDIA_TOOLCHAIN_VERSION["cudacrt"],
+        url_func=lambda system, arch, version: f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/{system}-{arch}/cuda_nvcc-{system}-{arch}-{version}-archive.tar.xz",
+    )
+    download_and_copy(
+        name="cudart",
+        src_func=lambda system, arch, version: f"cuda_cudart-{system}-{arch}-{version}-archive/include",
+        dst_path="include",
+        variable="TRITON_CUDART_PATH",
+        version=NVIDIA_TOOLCHAIN_VERSION["cudart"],
+        url_func=lambda system, arch, version: f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/{system}-{arch}/cuda_cudart-{system}-{arch}-{version}-archive.tar.xz",
+    )
+    download_and_copy(
+        name="cupti",
+        src_func=lambda system, arch, version: f"cuda_cupti-{system}-{arch}-{version}-archive/include",
+        dst_path="include",
+        variable="TRITON_CUPTI_INCLUDE_PATH",
+        version=NVIDIA_TOOLCHAIN_VERSION["cupti"],
+        url_func=lambda system, arch, version: f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_cupti/{system}-{arch}/cuda_cupti-{system}-{arch}-{version}-archive.tar.xz",
+    )
+    download_and_copy(
+        name="cupti",
+        src_func=lambda system, arch, version: f"cuda_cupti-{system}-{arch}-{version}-archive/lib",
+        dst_path="lib/cupti",
+        variable="TRITON_CUPTI_LIB_PATH",
+        version=NVIDIA_TOOLCHAIN_VERSION["cupti"],
+        url_func=lambda system, arch, version: f"https://developer.download.nvidia.com/compute/cuda/redist/cuda_cupti/{system}-{arch}/cuda_cupti-{system}-{arch}-{version}-archive.tar.xz",
+    )
+
+
+backends = [
+    *BackendInstaller.copy(["ascend", "nvidia", "amd"]),
+    *BackendInstaller.copy_externals(),
+]
 
 
 def add_link_to_backends(external_only, materialization=False):
@@ -902,6 +999,22 @@ def get_packages():
         "triton",
         "triton/_C",
         "triton/compiler",
+        "triton/experimental",
+        "triton/experimental/gluon",
+        "triton/experimental/gluon/language",
+        "triton/experimental/gluon/language/amd",
+        "triton/experimental/gluon/language/amd/cdna3",
+        "triton/experimental/gluon/language/amd/cdna4",
+        "triton/experimental/gluon/language/extra",
+        "triton/experimental/gluon/language/nvidia",
+        "triton/experimental/gluon/language/nvidia/ampere",
+        "triton/experimental/gluon/language/nvidia/blackwell",
+        "triton/experimental/gluon/language/nvidia/hopper",
+        "triton/experimental/gluon/nvidia",
+        "triton/experimental/gluon/language/nvidia",
+        "triton/experimental/gluon/language/nvidia/ampere",
+        "triton/experimental/gluon/language/nvidia/hopper",
+        "triton/experimental/gluon/language/nvidia/blackwell",
         "triton/language",
         "triton/language/extra",
         "triton/runtime",
@@ -1020,7 +1133,7 @@ def get_git_version_suffix():
 
 
 # set ext_modules
-ext_modules = [CMakeExtension("3rdparty/triton/python/triton", "triton/_C/")]
+ext_modules = [CMakeExtension("3rdparty/triton-ascend/python/triton", "triton/_C/")]
 
 # Dynamically define supported Python versions and classifiers
 MIN_PYTHON = (3, 9)
