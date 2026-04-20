@@ -117,6 +117,10 @@ if(NOT MLIR_DIR)
   set(MLIR_DIR ${LLVM_LIBRARY_DIR}/cmake/mlir)
 endif()
 
+if(NOT LLD_DIR)
+  set(LLD_DIR ${LLVM_LIBRARY_DIR}/cmake/lld)
+endif()
+
 # MLIR
 find_package(MLIR REQUIRED CONFIG PATHS ${MLIR_DIR})
 
@@ -180,9 +184,9 @@ if(TRITON_BUILD_ASCEND)
   include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/include)
   include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton-ascend/include) # Tablegen'd files
   include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/third_party)
-  include_directories(${PROJECT_BINARY_DIR}/third_party) # Tablegen'd files
+  include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton-ascend/third_party) # Tablegen'd files
   include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/third_party/ascend/AscendNPU-IR/bishengir/include)
-  include_directories(${PROJECT_BINARY_DIR}/third_party/ascend/AscendNPU-IR/bishengir/include) # Tablegen'd files
+  include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton-ascend/third_party/ascend/AscendNPU-IR/bishengir/include) # Tablegen'd files
 else()
   include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/include)
   include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton/include) # Tablegen'd files
@@ -213,6 +217,22 @@ add_subdirectory(lib)
 # to support some old version GCC compilers like 8.3.0.
 if (NOT WIN32 AND NOT APPLE AND NOT BSD)
   link_libraries(stdc++fs)
+endif()
+
+# Adapter LLVM VERSION For AscendNPU IR
+option(LLVM_MAJOR_VERSION_21_COMPATIBLE "NPUIR build with LLVM 21 or later" OFF)
+if(LLVM_MAJOR_VERSION_21_COMPATIBLE)
+  message(STATUS "[TA]Building AscendNPU IR with LLVM 21 or later")
+  add_definitions(-D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)
+endif()
+
+# Some compatibility changes for LLVM 21 are also needed on LLVM 22.
+# Therefore __LLVM_MAJOR_VERSION_21_COMPATIBLE__ would be enabled too.
+option(LLVM_MAJOR_VERSION_22_COMPATIBLE "NPUIR build with LLVM 22" OFF)
+if(LLVM_MAJOR_VERSION_22_COMPATIBLE)
+  message(STATUS "[TA]Building AscendNPU IR with LLVM 22 or later")
+  add_definitions(-D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)
+  add_definitions(-D__LLVM_MAJOR_VERSION_22_COMPATIBLE__)
 endif()
 
 
@@ -272,19 +292,33 @@ if(TRITON_BUILD_PYTHON_MODULE)
   endif()
 
   foreach(CODEGEN_BACKEND ${TRITON_CODEGEN_BACKENDS})
-    add_subdirectory(3rdparty/triton/third_party/${CODEGEN_BACKEND})
+    if(TRITON_BUILD_ASCEND)
+      add_subdirectory(3rdparty/triton-ascend/third_party/${CODEGEN_BACKEND})
+    else()
+      add_subdirectory(3rdparty/triton/third_party/${CODEGEN_BACKEND})
+    endif()
   endforeach()
 
   if (TRITON_BUILD_PROTON)
-    add_subdirectory(3rdparty/triton/third_party/proton)
+    if(TRITON_BUILD_ASCEND)
+      add_subdirectory(3rdparty/triton-ascend/third_party/proton)
+    else()
+      add_subdirectory(3rdparty/triton/third_party/proton)
+    endif()
+  endif()
+  if(TRITON_BUILD_ASCEND)
+    # We always build proton dialect
+    list(APPEND TRITON_PLUGIN_NAMES "proton")
+    add_subdirectory(3rdparty/triton-ascend/third_party/proton/Dialect)
   endif()
   if (TRITON_BUILD_DISTRIBUTED)
     add_subdirectory(csrc)
   endif()
   # build proton dialect
-  if(NOT TRITON_USE_MACA AND NOT TRITON_BUILD_ASCEND)
-    list(APPEND TRITON_PLUGIN_NAMES "proton")
-    add_subdirectory(3rdparty/triton/third_party/proton/dialect)
+  if(NOT TRITON_USE_MACA)
+    if(NOT TRITON_BUILD_ASCEND)
+      add_subdirectory(3rdparty/triton/third_party/proton/Dialect)
+    endif()
   endif()
   # We always build distributed dialect
   list(APPEND TRITON_PLUGIN_NAMES "distributed")
@@ -377,11 +411,12 @@ if(TRITON_BUILD_PYTHON_MODULE)
                     ${PYTHON_SRC_PATH}/llvm.cc)
   elseif(TRITON_BUILD_ASCEND)
     add_library(triton SHARED ${PYTHON_SRC_PATH}/main.cc
-                    ${PYTHON_SRC_PATH}/ir.cc
-                    ${PYTHON_SRC_PATH}/../triton/extension/buffer/src/buffer_ir.cc
-                    ${PYTHON_SRC_PATH}/passes.cc
-                    ${PYTHON_SRC_PATH}/interpreter.cc
-                    ${PYTHON_SRC_PATH}/llvm.cc)
+                  ${PYTHON_SRC_PATH}/ir.cc
+                  ${PYTHON_SRC_PATH}/../triton/extension/buffer/src/buffer_ir.cc
+                  ${PYTHON_SRC_PATH}/gluon_ir.cc
+                  ${PYTHON_SRC_PATH}/passes.cc
+                  ${PYTHON_SRC_PATH}/interpreter.cc
+                  ${PYTHON_SRC_PATH}/llvm.cc)
   else()
     add_library(triton SHARED ${PYTHON_SRC_PATH}/main.cc
                     ${PYTHON_SRC_PATH}/ir.cc
@@ -434,9 +469,17 @@ endif()
 
 if(NOT TRITON_BUILD_PYTHON_MODULE)
   foreach(CODEGEN_BACKEND ${TRITON_CODEGEN_BACKENDS})
-    add_subdirectory(3rdparty/triton/third_party/${CODEGEN_BACKEND})
+    if(TRITON_BUILD_ASCEND)
+      add_subdirectory(3rdparty/triton-ascend/third_party/${CODEGEN_BACKEND})
+    else()
+      add_subdirectory(3rdparty/triton/third_party/${CODEGEN_BACKEND})
+    endif()
   endforeach()
-  add_subdirectory(3rdparty/triton/third_party/proton/dialect)
+  if(TRITON_BUILD_ASCEND)
+    add_subdirectory(3rdparty/triton-ascend/third_party/proton/Dialect)
+  else()
+    add_subdirectory(3rdparty/triton/third_party/proton/Dialect)
+  endif()
 endif()
 
 find_package(Threads REQUIRED)
@@ -444,6 +487,7 @@ find_package(Threads REQUIRED)
 if(TRITON_BUILD_ASCEND)
   add_subdirectory(3rdparty/triton-ascend/third_party/f2reduce)
   add_subdirectory(3rdparty/triton-ascend/bin)
+  add_subdirectory(3rdparty/triton-ascend/test)
 else()
   add_subdirectory(3rdparty/triton/third_party/f2reduce)
   add_subdirectory(3rdparty/triton/bin)
@@ -451,7 +495,11 @@ else()
 endif()
 
 if(TRITON_BUILD_UT)
-  add_subdirectory(3rdparty/triton/unittest)
+  if(TRITON_BUILD_ASCEND)
+    add_subdirectory(3rdparty/triton-ascend/unittest)
+  else()
+    add_subdirectory(3rdparty/triton/unittest)
+  endif()
   # This target runs all the unit tests.
   add_custom_target(check-triton-unit-tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure

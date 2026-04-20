@@ -10,7 +10,7 @@ void_ptr = core.pointer_type(core.void)
 
 
 @core.extern
-def my_pe(_builder=None):
+def my_pe(_semantic=None):
     return extern_call(
         "libshmem_device",
         "",
@@ -19,12 +19,12 @@ def my_pe(_builder=None):
             (): ("aclshmem_my_pe", core.dtype("int32")),
         },
         is_pure=True,
-        _builder=_builder,
+        _semantic=_semantic,
     )
 
 
 @core.extern
-def n_pes(_builder=None):
+def n_pes(_semantic=None):
     return extern_call(
         "libshmem_device",
         "",
@@ -33,12 +33,12 @@ def n_pes(_builder=None):
             (): ("aclshmem_n_pes", core.dtype("int32")),
         },
         is_pure=True,
-        _builder=_builder,
+        _semantic=_semantic,
     )
 
 
 @core.extern
-def int_p(dest, value, pe, _builder=None):
+def int_p(dest, value, pe, _semantic=None):
     # force have a return value, even not used.
     return extern_call(
         "libshmem_device",
@@ -55,12 +55,12 @@ def int_p(dest, value, pe, _builder=None):
             ),  # void return type
         },
         is_pure=False,
-        _builder=_builder,
+        _semantic=_semantic,
     )
 
 
 @core.extern
-def remote_ptr(local_ptr, pe, _builder=None):
+def remote_ptr(local_ptr, pe, _semantic=None):
     return extern_call(
         "libshmem_device",
         "",
@@ -77,12 +77,12 @@ def remote_ptr(local_ptr, pe, _builder=None):
             for pe_dtype in ["int32", "uint32"]
         },
         is_pure=False,
-        _builder=_builder,
+        _semantic=_semantic,
     )
 
 
 @core.extern
-def barrier_all(_builder=None):
+def barrier_all(_semantic=None):
     return extern_call(
         "libshmem_device",
         "",
@@ -91,12 +91,12 @@ def barrier_all(_builder=None):
             (): ("aclshmem_barrier_all", ()),
         },
         is_pure=False,
-        _builder=_builder,
+        _semantic=_semantic,
     )
 
 
 @core.extern
-def barrier_all_vec(_builder=None):
+def barrier_all_vec(_semantic=None):
     return extern_call(
         "libshmem_device",
         "",
@@ -105,5 +105,5 @@ def barrier_all_vec(_builder=None):
             (): ("aclshmemx_barrier_all_vec", ()),
         },
         is_pure=False,
-        _builder=_builder,
+        _semantic=_semantic,
     )

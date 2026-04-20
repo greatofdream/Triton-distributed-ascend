@@ -25,9 +25,6 @@
 
 from triton.language import core as tl
 from triton.language.core import builtin, tensor
-
-# TODO: remove after TA update
-from triton.language import semantic
 from typing import List
 import builtins
 
@@ -40,7 +37,7 @@ def dispatch(
     args: list,
     arg_type_symbol_dict: dict,
     is_pure: bool,
-    _builder=None,
+    _semantic=None,
 ):
     """
     Dispatch a function to a library
@@ -88,7 +85,7 @@ def dispatch(
             lib_path,
             symbol,
             arg_list,
-            [ret_type.to_ir(_builder) for ret_type in ret_types],
+            [ret_type.to_ir(_semantic.builder) for ret_type in ret_types],
             is_pure,
         )
 
@@ -106,7 +103,7 @@ def extern_call(
     args: list,
     arg_type_symbol_dict: dict,
     is_pure: bool,
-    _builder=None,
+    _semantic=None,
 ):
     """
     Dispatch a function to a library
@@ -122,7 +119,7 @@ def extern_call(
     all_scalar = True
     arg_types = []
     for i in builtins.range(len(dispatch_args)):
-        dispatch_args[i] = semantic.to_tensor(dispatch_args[i], _builder)
+        dispatch_args[i] = _semantic.to_tensor(dispatch_args[i])
         arg_types.append(dispatch_args[i].dtype)
         if dispatch_args[i].type.is_block():
             all_scalar = False
@@ -137,9 +134,15 @@ def extern_call(
         raise ValueError(f"length of input args does not match."
                          f"Expect {len(args)}, got {num_args}")
 
-    func = _builder.create_extern_call
+    func = _semantic.builder.create_extern_call
     return dispatch(
-        func, lib_name, lib_path, dispatch_args, arg_type_symbol_dict, is_pure, _builder
+        func,
+        lib_name,
+        lib_path,
+        dispatch_args,
+        arg_type_symbol_dict,
+        is_pure,
+        _semantic,
     )
 
 
@@ -151,7 +154,7 @@ def extern_elementwise(
     args: list,
     arg_type_symbol_dict: dict,
     is_pure: bool,
-    _builder=None,
+    _semantic=None,
     check_args=True,
 ):
     """
@@ -169,7 +172,7 @@ def extern_elementwise(
     ret_shape = None
     arg_types = []
     for i in builtins.range(len(dispatch_args)):
-        dispatch_args[i] = semantic.to_tensor(dispatch_args[i], _builder)
+        dispatch_args[i] = _semantic.to_tensor(dispatch_args[i])
         arg_types.append(dispatch_args[i].dtype)
         if dispatch_args[i].type.is_block():
             all_scalar = False
@@ -183,7 +186,7 @@ def extern_elementwise(
         if check_args:
             # Get the broadcast shape over all the arguments
             for item in dispatch_args:
-                _, broadcast_arg = semantic.binary_op_type_checking_impl(
+                _, broadcast_arg = _semantic.binary_op_type_checking_impl(
                     item,
                     broadcast_arg,
                     allow_lhs_ptr=True,
@@ -192,7 +195,7 @@ def extern_elementwise(
                 )
             # Change the shape of each argument based on the broadcast shape
             for i in builtins.range(len(dispatch_args)):
-                dispatch_args[i], _ = semantic.binary_op_type_checking_impl(
+                dispatch_args[i], _ = _semantic.binary_op_type_checking_impl(
                     dispatch_args[i],
                     broadcast_arg,
                     allow_lhs_ptr=True,
@@ -201,7 +204,7 @@ def extern_elementwise(
                 )
             if not all_scalar:
                 ret_shape = broadcast_arg.shape
-    func = _builder.create_extern_elementwise
+    func = _semantic.builder.create_extern_elementwise
     return tl.dispatch(
         func,
         lib_name,
@@ -210,5 +213,5 @@ def extern_elementwise(
         arg_type_symbol_dict,
         ret_shape,
         is_pure,
-        _builder,
+        _semantic,
     )

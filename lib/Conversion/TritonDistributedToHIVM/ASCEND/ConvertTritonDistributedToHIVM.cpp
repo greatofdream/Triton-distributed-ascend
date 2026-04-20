@@ -53,7 +53,7 @@ struct ConvertTritonDistributedToHIVM
     mlir::triton::ASCEND::populateDistributedOpToHIVMPatterns(patterns,
                                                               benefit);
 
-    if (failed(applyPatternsAndFoldGreedily(mod, std::move(patterns))))
+    if (failed(applyPatternsGreedily(mod, std::move(patterns))))
       return signalPassFailure();
   }
 };
