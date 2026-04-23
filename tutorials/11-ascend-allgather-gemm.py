@@ -20,6 +20,12 @@ g_ash_size = 1024 * 1024 * 1024
 g_malloc_size = 8 * 1024 * 1024
 G_IP_PORT = "tcp://127.0.0.1:8666"
 
+# ANSI color codes
+GREEN = "\033[92m"
+RED = "\033[91m"
+RESET = "\033[0m"
+BOLD = "\033[1m"
+
 
 @triton.jit
 def kernel_allgather_gemm(
@@ -226,9 +232,25 @@ def allgather_gemm(
     )
 
 
-def torch_allgather_gemm(A_rank0, A_rank1, B):
-    """torch allgather gemm"""
-    A_golden = torch.cat([A_rank0, A_rank1])
+def torch_allgather_gemm(A_local, B, world_size):
+    """
+    torch allgather gemm using torch.distributed.all_gather
+    - A_local: local A tensor on this rank
+    - B: B tensor (same across all ranks)
+    - world_size: number of ranks
+    Returns: C_golden computed from all-gathered A tensors
+    """
+    # Create a list to hold gathered A tensors from all ranks
+    A_list = [torch.empty_like(A_local) for _ in range(world_size)]
+
+    # Gather all A tensors from all ranks
+    dist.all_gather(A_list, A_local)
+
+    # Concatenate all A tensors along the first dimension
+    A_golden = torch.cat(A_list, dim=0)
+
+    # Compute golden reference: C = A_golden @ B
+
     C_golden = torch.matmul(A_golden, B)
     return C_golden
 
@@ -255,26 +277,28 @@ def run_test_distributed():
     ret = ash.aclshmem_init(attributes)
     if ret != 0:
         raise ValueError("[ERROR] aclshmem_init failed")
+
+    # Calculate peer_mem size based on world_size
+    peer_mem_size = (
+        BLOCK_SIZE_M * pvalue * world_size * buffer_num * max(K, BLOCK_SIZE_K)
+    )
     peer_mem = ash.aclshmem_create_tensor(
-        [BLOCK_SIZE_M * pvalue * world_size * buffer_num * max(K, BLOCK_SIZE_K)],
+        [peer_mem_size],
         dtype=dtype,
         device_id=pe,
     )
+
+    # Each rank creates its own local A and B tensors
+    A_local = torch.randn([M, K], dtype=dtype).npu()
     B = torch.randn([K, N], dtype=dtype).npu()
     C = torch.zeros([M * world_size, N], dtype=dtype).npu()
-    A_rank0 = torch.from_numpy(
-        np.fromfile(f"A_0.bin", np.float16).reshape([M, K])
-    ).npu()
-    A_rank1 = torch.from_numpy(
-        np.fromfile(f"A_1.bin", np.float16).reshape([M, K])
-    ).npu()
-    C_golden = torch_allgather_gemm(A_rank0, A_rank1, B)
-    if pe == 0:
-        A_rank = A_rank0
-    else:
-        A_rank = A_rank1
+
+    # Compute golden reference using torch.distributed.all_gather
+    C_golden = torch_allgather_gemm(A_local, B, world_size)
+
+    # Run the distributed kernel with local A
     allgather_gemm(
-        A_rank,
+        A_local,
         B,
         C,
         peer_mem,
@@ -288,7 +312,40 @@ def run_test_distributed():
         COMM_BLOCK_SIZE_M,
         COMM_BLOCK_SIZE_K,
     )
-    torch.testing.assert_close(C_golden, C, rtol=1e-3, atol=1e-3)
+    
+    passed = torch.tensor([1], dtype=torch.int32).npu()
+    error_msg = ""
+    try:
+        torch.testing.assert_close(C_golden, C, rtol=1e-3, atol=1e-3)
+    except AssertionError as e:
+        passed[0] = 0
+        error_msg = str(e)
+        raise
+
+    # Gather all ranks' pass/fail status
+    all_passed = [torch.zeros(1, dtype=torch.int32).npu() for _ in range(world_size)]
+    dist.all_gather(all_passed, passed)
+
+    # Print sequentially, one rank at a time
+    dist.barrier()
+    for rank_id in range(world_size):
+        if pe == rank_id:
+            if all_passed[rank_id].item() == 1:
+                print(
+                    f"{GREEN}[PASS]{RESET} Rank {pe}: C_golden and C match within tolerances (rtol=1e-3, atol=1e-3).",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"{RED}[FAIL]{RESET} Rank {pe}: C_golden and C do NOT match. Details:\n{error_msg}",
+                    flush=True,
+                )
+        dist.barrier()
+    # Raise if any rank failed
+    if any(r.item() == 0 for r in all_passed):
+        if passed.item() == 0:
+            raise AssertionError(error_msg)
+
     ash.aclshmem_free_tensor(peer_mem)
     _ = ash.aclshmem_finialize()
 
@@ -298,13 +355,10 @@ if __name__ == "__main__":
     torch.npu.set_device(local_pe)
     dist.init_process_group(backend="hccl", rank=local_pe)
     dtype, M, N, K = [torch.float16, 4096, 4096, 4096]
-    if local_pe == 0:
-        ag_A0 = torch.randn([M, K], dtype=dtype)
-        ag_A1 = torch.randn([M, K], dtype=dtype)
-        ag_A0.numpy().tofile("A_0.bin")
-        ag_A1.numpy().tofile("A_1.bin")
+    world_size = dist.get_world_size()
+
+    print(f"[INFO] Rank {local_pe} of {world_size} initialized")
     dist.barrier()
     run_test_distributed()
     if local_pe == 0:
-        os.remove("A_0.bin")
-        os.remove("A_1.bin")
+        print(f"[INFO] Test passed successfully for {world_size} ranks!")

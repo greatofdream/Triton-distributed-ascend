@@ -20,6 +20,12 @@ g_ash_size = 1024 * 1024 * 1024
 g_malloc_size = 8 * 1024 * 1024
 G_IP_PORT = "tcp://127.0.0.1:8666"
 
+# ANSI color codes
+GREEN = "\033[92m"
+RED = "\033[91m"
+RESET = "\033[0m"
+BOLD = "\033[1m"
+
 
 @triton.jit
 def kernel_gemm_reduce_scatter(
@@ -112,7 +118,7 @@ def kernel_gemm_reduce_scatter(
                 b = tl.load(b_ptrs, mask=(offs_k[:, None] < K) & msk_n, other=0.0)
                 # We accumulate along the K dimension.
                 accumulator += tl.dot(a, b)
-            c = accumulator.to(dtype)
+            c = accumulator
             # -----------------------------------------------------------
             # Write the block of the output matrix C with masks.
             offs_peer_mem_m = (
@@ -229,15 +235,30 @@ def gemm_reduce_scatter(
     )
 
 
-def torch_gemm_reduce_scatter(A_rank0, A_rank1, B_rank0, B_rank1, pe):
-    """torch allgather gemm"""
-    C0_golden = torch.matmul(A_rank0, B_rank0)
-    C1_golden = torch.matmul(A_rank1, B_rank1)
-    C_golden = C0_golden + C1_golden
-    if pe == 0:
-        return C_golden[: (C_golden.shape[0] // 2)]
-    else:
-        return C_golden[(C_golden.shape[0] // 2) :]
+def torch_gemm_reduce_scatter(A_list, B_list, rank, world_size):
+    """
+    torch reduce-scatter gemm using torch.distributed.all_gather
+    - A_list: list of A tensors from all ranks (gathered)
+    - B_list: list of B tensors from all ranks (gathered)
+    - rank: current rank
+    - world_size: number of ranks
+    Returns: C_golden for this rank (1/world_size of total)
+    """
+    # Compute local C_i = A_i @ B_i for each rank
+    C_list = [
+        torch.matmul(A_list[i].to(torch.float32), B_list[i].to(torch.float32))
+        for i in range(world_size)
+    ]
+
+    # Sum all C tensors across all ranks
+    C_sum = sum(C_list)
+
+    # Each rank gets 1/world_size of the result (M // world_size rows)
+    m_per_rank = C_sum.shape[0] // world_size
+    start_idx = rank * m_per_rank
+    end_idx = start_idx + m_per_rank
+
+    return C_sum[start_idx:end_idx].to(torch.float16)
 
 
 def run_test_distributed():
@@ -263,34 +284,33 @@ def run_test_distributed():
     ret = ash.aclshmem_init(attributes)
     if ret != 0:
         raise ValueError("[ERROR] aclshmem_init failed")
+
+    # Calculate peer_mem size based on world_size
+    peer_mem_size = BLOCK_SIZE_M * pvalue * ncore * buffer_num * BLOCK_SIZE_N
     peer_mem = ash.aclshmem_create_tensor(
-        [BLOCK_SIZE_M * pvalue * ncore * buffer_num * BLOCK_SIZE_N],
-        dtype=dtype,
+        [peer_mem_size],
+        dtype=torch.float32,
         device_id=pe,
     )
-    C = torch.zeros([M // world_size, N], dtype=dtype).npu()
-    A_rank0 = torch.from_numpy(
-        np.fromfile(f"A_0.bin", np.float16).reshape([M, K])
-    ).npu()
-    A_rank1 = torch.from_numpy(
-        np.fromfile(f"A_1.bin", np.float16).reshape([M, K])
-    ).npu()
-    B_rank0 = torch.from_numpy(
-        np.fromfile(f"B_0.bin", np.float16).reshape([K, N])
-    ).npu()
-    B_rank1 = torch.from_numpy(
-        np.fromfile(f"B_1.bin", np.float16).reshape([K, N])
-    ).npu()
-    C_golden = torch_gemm_reduce_scatter(A_rank0, A_rank1, B_rank0, B_rank1, pe)
-    if pe == 0:
-        A_rank = A_rank0
-        B_rank = B_rank0
-    else:
-        A_rank = A_rank1
-        B_rank = B_rank1
+
+    # Each rank creates its own local A and B tensors
+    A_local = torch.randn([M, K], dtype=dtype).npu()
+    B_local = torch.randn([K, N], dtype=dtype).npu()
+    C = torch.zeros([M // world_size, N], dtype=torch.float32).npu()
+
+    # Gather all A and B tensors from all ranks
+    A_list = [torch.empty_like(A_local) for _ in range(world_size)]
+    B_list = [torch.empty_like(B_local) for _ in range(world_size)]
+    dist.all_gather(A_list, A_local)
+    dist.all_gather(B_list, B_local)
+
+    # Compute golden reference using reduce-scatter
+    C_golden = torch_gemm_reduce_scatter(A_list, B_list, pe, world_size)
+
+    # Run the distributed kernel with local A and B
     gemm_reduce_scatter(
-        A_rank,
-        B_rank,
+        A_local,
+        B_local,
         C,
         peer_mem,
         pe,
@@ -303,7 +323,40 @@ def run_test_distributed():
         COMM_BLOCK_SIZE_M,
         COMM_BLOCK_SIZE_N,
     )
-    torch.testing.assert_close(C_golden, C, rtol=1e-3, atol=1e-3)
+
+    passed = torch.tensor([1], dtype=torch.int32).npu()
+    error_msg = ""
+    try:
+        torch.testing.assert_close(C_golden, C.to(torch.float16), rtol=1e-3, atol=1e-3)
+    except AssertionError as e:
+        passed[0] = 0
+        error_msg = str(e)
+        raise
+
+    # Gather all ranks' pass/fail status
+    all_passed = [torch.zeros(1, dtype=torch.int32).npu() for _ in range(world_size)]
+    dist.all_gather(all_passed, passed)
+
+    # Print sequentially, one rank at a time
+    dist.barrier()
+    for rank_id in range(world_size):
+        if pe == rank_id:
+            if all_passed[rank_id].item() == 1:
+                print(
+                    f"{GREEN}[PASS]{RESET} Rank {pe}: C_golden and C match within tolerances (rtol=1e-3, atol=1e-3).",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"{RED}[FAIL]{RESET} Rank {pe}: C_golden and C do NOT match. Details:\n{error_msg}",
+                    flush=True,
+                )
+        dist.barrier()
+    # Raise if any rank failed
+    if any(r.item() == 0 for r in all_passed):
+        if passed.item() == 0:
+            raise AssertionError(error_msg)
+
     ash.aclshmem_free_tensor(peer_mem)
     _ = ash.aclshmem_finialize()
 
@@ -313,19 +366,10 @@ if __name__ == "__main__":
     torch.npu.set_device(local_pe)
     dist.init_process_group(backend="hccl", rank=local_pe)
     dtype, M, N, K = [torch.float16, 4096, 4096, 4096]
-    if local_pe == 0:
-        rs_A0 = torch.randn([M, K], dtype=dtype)
-        rs_A1 = torch.randn([M, K], dtype=dtype)
-        rs_B0 = torch.randn([K, N], dtype=dtype)
-        rs_B1 = torch.randn([K, N], dtype=dtype)
-        rs_A0.numpy().tofile("A_0.bin")
-        rs_A1.numpy().tofile("A_1.bin")
-        rs_B0.numpy().tofile("B_0.bin")
-        rs_B1.numpy().tofile("B_1.bin")
+    world_size = dist.get_world_size()
+
+    print(f"[INFO] Rank {local_pe} of {world_size} initialized")
     dist.barrier()
     run_test_distributed()
     if local_pe == 0:
-        os.remove("A_0.bin")
-        os.remove("A_1.bin")
-        os.remove("B_0.bin")
-        os.remove("B_1.bin")
+        print(f"[INFO] Test passed successfully for {world_size} ranks!")
