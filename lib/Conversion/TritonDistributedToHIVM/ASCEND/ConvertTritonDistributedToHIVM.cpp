@@ -49,7 +49,7 @@ struct ConvertTritonDistributedToHIVM
     RewritePatternSet patterns(context);
     int benefit = patternBenefitPrioritizeOverLLVMConversions;
 
-    // Populate patterns to convert distributed ops to func.call
+    // Populate patterns to convert distributed ops to hivm.custom
     mlir::triton::ASCEND::populateDistributedOpToHIVMPatterns(patterns,
                                                               benefit);
 

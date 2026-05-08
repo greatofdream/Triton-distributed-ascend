@@ -48,7 +48,7 @@ import ssl
 context = ssl._create_unverified_context()
 
 os.environ.setdefault("TRITON_APPEND_CMAKE_ARGS", "-DTRITON_BUILD_UT=OFF")
-os.environ.setdefault("TRITON_BUILD_ASCEND", "ON")
+os.environ.setdefault("TRITON_USE_ASCEND", "ON")
 
 
 def is_git_repo():
@@ -715,7 +715,7 @@ class CMakeBuild(build_ext):
             "TRITON_BUILD_DISTRIBUTED",
             "TRITON_BUILD_WITH_CCACHE",
             "TRITON_PARALLEL_LINK_JOBS",
-            "TRITON_BUILD_ASCEND",
+            "TRITON_USE_ASCEND",
         ]
         cmake_args += [f"-D{option}={os.getenv(option)}" for option in passthrough_args if option in os.environ]
 
@@ -994,36 +994,57 @@ def get_extra_packages(extra_name):
     return list(packages)
 
 
+def get_triton_subpackages(base_dir, package_prefix):
+    """Walk a triton subdirectory to enumerate all subpackages dynamically."""
+    packages = []
+    triton_subdir = (
+        "triton-ascend" if check_env_flag("TRITON_USE_ASCEND", "OFF") else "triton"
+    )
+    full_path = os.path.join(
+        os.path.dirname(__file__),
+        os.pardir,
+        "3rdparty",
+        triton_subdir,
+        "python",
+        base_dir,
+    )
+
+    if not os.path.exists(full_path):
+        return packages
+
+    for dir, dirs, files in os.walk(full_path, followlinks=True):
+        # Check if directory contains Python files (has __init__.py or other .py files)
+        if not any(f.endswith(".py") for f in files):
+            continue
+        # Get relative path from the base directory
+        rel_path = os.path.relpath(dir, full_path)
+        if rel_path == ".":
+            # The base directory itself
+            packages.append(package_prefix)
+        else:
+            # Subdirectories
+            package = os.path.join(package_prefix, rel_path).replace(os.sep, "/")
+            packages.append(package)
+
+    return packages
+
+
 def get_packages():
     _packages = [
         "triton",
         "triton/_C",
         "triton/compiler",
-        "triton/experimental",
-        "triton/experimental/gluon",
-        "triton/experimental/gluon/language",
-        "triton/experimental/gluon/language/amd",
-        "triton/experimental/gluon/language/amd/cdna3",
-        "triton/experimental/gluon/language/amd/cdna4",
-        "triton/experimental/gluon/language/extra",
-        "triton/experimental/gluon/language/nvidia",
-        "triton/experimental/gluon/language/nvidia/ampere",
-        "triton/experimental/gluon/language/nvidia/blackwell",
-        "triton/experimental/gluon/language/nvidia/hopper",
-        "triton/experimental/gluon/nvidia",
-        "triton/experimental/gluon/language/nvidia",
-        "triton/experimental/gluon/language/nvidia/ampere",
-        "triton/experimental/gluon/language/nvidia/hopper",
-        "triton/experimental/gluon/language/nvidia/blackwell",
         "triton/language",
         "triton/language/extra",
         "triton/runtime",
         "triton/backends",
         "triton/tools",
-        "triton/extension",
-        "triton/extension/buffer",
-        "triton/extension/buffer/language",
     ]
+    # Dynamically enumerate triton/experimental subpackages
+    _packages += get_triton_subpackages("triton/experimental", "triton/experimental")
+    # Dynamically enumerate triton/extension subpackages (for Ascend)
+    if check_env_flag("TRITON_USE_ASCEND", "OFF"):
+        _packages += get_triton_subpackages("triton/extension", "triton/extension")
     _packages += [f'triton/backends/{backend.name}' for backend in backends]
     _packages += get_extra_packages("language")
     _packages += get_extra_packages("tools")

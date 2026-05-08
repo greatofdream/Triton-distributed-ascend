@@ -58,12 +58,10 @@ def kernel_gemm_reduce_scatter(
     BLOCK_SIZE_K: tl.constexpr,
     COMM_BLOCK_SIZE_M: tl.constexpr,
     COMM_BLOCK_SIZE_N: tl.constexpr,
-    is_fp8: tl.constexpr,
 ):
     """Kernel for computing the matmul C = A x B.
     A has shape (M, K), B has shape (K, N) and C has shape (M, N)
     """
-    dtype = tl.float16 if not is_fp8 else tl.float8e4nv
     subblock_idx = sub_vec_id()
     ncore = tl.num_programs(axis=0)
     pid = tl.program_id(axis=0)
@@ -231,7 +229,6 @@ def gemm_reduce_scatter(
         BLOCK_SIZE_K,
         COMM_BLOCK_SIZE_M,
         COMM_BLOCK_SIZE_N,
-        False,
     )
 
 

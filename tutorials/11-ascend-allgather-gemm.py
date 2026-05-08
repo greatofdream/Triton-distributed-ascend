@@ -58,12 +58,11 @@ def kernel_allgather_gemm(
     BLOCK_SIZE_K: tl.constexpr,
     COMM_BLOCK_SIZE_M: tl.constexpr,
     COMM_BLOCK_SIZE_K: tl.constexpr,
-    is_fp8: tl.constexpr,
 ):
     """Kernel for computing the matmul C = A x B.
     A has shape (M, K), B has shape (K, N) and C has shape (M, N)
     """
-    dtype = tl.float16 if not is_fp8 else tl.float8e4nv
+    dtype = tl.float16
     subblock_idx = sub_vec_id()
     ncore = tl.num_programs(axis=0)
     pid = tl.program_id(axis=0)
@@ -228,7 +227,6 @@ def allgather_gemm(
         BLOCK_SIZE_K,
         COMM_BLOCK_SIZE_M,
         COMM_BLOCK_SIZE_K,
-        False,
     )
 
 
@@ -312,7 +310,7 @@ def run_test_distributed():
         COMM_BLOCK_SIZE_M,
         COMM_BLOCK_SIZE_K,
     )
-    
+
     passed = torch.tensor([1], dtype=torch.int32).npu()
     error_msg = ""
     try:
