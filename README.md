@@ -63,7 +63,7 @@ Triton-distributed-ascend 仓库关键目录如下所示：
 
 ### 1. CANN 包安装
 
-参考 [快速安装 CANN](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha002/softwareinst/instg/instg_quick.html?Mode=PmIns&OS=openEuler&Software=cannToolKit)
+参考 [快速安装 CANN](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha002/softwareinst/instg/instg_quick.html?Mode=PmIns&OS=openEuler&Software=cannToolKit)，要求CANN >= 8.5.0
 
 配置 CANN 环境变量（默认安装路径）：
 
@@ -81,7 +81,63 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 pip install -r requirements.txt
 ```
 
-### 3. 源码编译
+### 3. LLVM构建
+
+Triton-ascend依赖 LLVM 特定版本。
+
+#### 代码准备: `git checkout` 检出指定版本的LLVM
+
+   ```bash
+   git clone --no-checkout https://github.com/llvm/llvm-project.git
+   cd llvm-project
+   git checkout fad3272286528b8a491085183434c5ad4b59ab92
+   wget https://raw.gitcode.com/Ascend/triton-ascend/blobs/2b0a06eb21438359d6d0576b622e3bb5e0292d17/fad3272.patch
+   git apply fad3272.patch
+   ```
+
+#### clang构建安装LLVM
+
+- 步骤1：使用clang安装LLVM，环境上请安装clang、lld，并指定版本（推荐版本clang>=15，lld>=15），
+  如未安装，请按下面指令安装clang、lld、ccache：
+
+  ```bash
+  apt-get install -y clang-15 lld-15 ccache
+  ```
+
+- 步骤2：设置环境变量 LLVM_INSTALL_PREFIX 为您的目标安装路径：
+
+   ```bash
+   export LLVM_INSTALL_PREFIX=/path/to/llvm-install
+   ```
+
+- 步骤3：执行以下命令进行构建和安装LLVM：
+
+  ```bash
+  cd {PATH_TO}/llvm_project # 路径为用户拉取LLVM代码的路径,需根据实际调整
+  mkdir build
+  cd build
+  cmake ../llvm \
+    -G Ninja \
+    -DCMAKE_C_COMPILER=/usr/bin/clang-15 \
+    -DCMAKE_CXX_COMPILER=/usr/bin/clang++-15 \
+    -DCMAKE_LINKER=/usr/bin/lld-15 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DLLVM_ENABLE_ASSERTIONS=ON \
+    -DLLVM_ENABLE_PROJECTS="mlir;llvm;lld" \
+    -DLLVM_TARGETS_TO_BUILD="host;NVPTX;AMDGPU" \
+    -DLLVM_ENABLE_LLD=ON \
+    -DCMAKE_INSTALL_PREFIX=${LLVM_INSTALL_PREFIX}
+  ninja install
+  ```
+
+- 步骤4：需要拷贝FileCheck和llvm-lit到目标安装路径：
+
+   ```bash
+   cp  {PATH_TO}/llvm_project/build/bin/FileCheck ${LLVM_INSTALL_PREFIX}/bin/FileCheck
+   cp  {PATH_TO}/llvm_project/build/bin/llvm-lit ${LLVM_INSTALL_PREFIX}/bin/llvm-lit
+   ```
+
+### 4. 源码编译
 
 ```bash
 # 克隆代码仓
@@ -96,9 +152,14 @@ git submodule update --init --depth=1
 # triton-ascend 兼容修改 patch 应用
 git apply ../../triton-ascend.patch
 
-# 构建命令
+cd ../shmem/
+# shmem构建命令
+bash scripts/build.sh -python_extension
+pip install dist/shmem-xxx.whl
+
 cd ../../
-TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNEL=OFF pip install ./python --verbose --no-build-isolation
+# triton-distributed-ascend构建命令
+LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNEL=OFF pip install ./python --verbose --no-build-isolation
 ```
 
 **构建参数说明：**
@@ -107,6 +168,15 @@ TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNE
 - `TRITON_BUILD_PROTON=OFF`：关闭Proton构建
 - `TRITON_BUILD_LITTLE_KERNEL=OFF`：关闭mega-kernel相关构建
 - `TRITON_PLUGIN_DIRS`：指定 Triton 插件目录路径
+
+## 运行Triton-distributed示例
+
+```bash
+   # 设置CANN环境变量（以root用户默认安装路径`/usr/local/Ascend`为例）
+   source /usr/local/Ascend/ascend-toolkit/set_env.sh
+   # 运行tutorials示例：
+   torchrun --nproc-per-node=2 tutorials/11-ascend-allgather-gemm.py
+```
 
 ## 🤝 贡献指南
 

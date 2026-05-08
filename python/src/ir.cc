@@ -37,9 +37,14 @@
 #include "llvm/Support/SourceMgr.h"
 
 #include "TritonDistributed/Dialect/Distributed/IR/Dialect.h"
-#ifndef TRITON_BUILD_ASCEND
+#ifndef TRITON_USE_ASCEND
 #include "TritonDistributed/Dialect/SIMT/IR/Dialect.h"
+#endif
+
+#ifndef TRITON_USE_ASCEND
 #include "third_party/proton/dialect/include/Dialect/Proton/IR/Dialect.h"
+#else
+#include "third_party/proton/Dialect/include/Dialect/Proton/IR/Dialect.h"
 #endif
 
 namespace {
@@ -137,18 +142,16 @@ void init_triton_distributed_ir(py::module &&m) {
 
   m.def("load_dialects", [](MLIRContext &context) {
     DialectRegistry registry;
-    registry.insert<TritonDialect, ::mlir::triton::gpu::TritonGPUDialect,
-                    math::MathDialect, arith::ArithDialect, scf::SCFDialect,
-                    tensor::TensorDialect, ::mlir::gpu::GPUDialect,
-                    cf::ControlFlowDialect,
-#ifndef TRITON_BUILD_ASCEND
-                    ::mlir::triton::proton::ProtonDialect,
+    registry
+        .insert<TritonDialect, ::mlir::triton::gpu::TritonGPUDialect,
+                math::MathDialect, arith::ArithDialect, scf::SCFDialect,
+                tensor::TensorDialect, ::mlir::gpu::GPUDialect,
+                cf::ControlFlowDialect, ::mlir::triton::proton::ProtonDialect,
+                ::mlir::triton::distributed::DistributedDialect,
+#ifndef TRITON_USE_ASCEND
+                ::mlir::triton::simt::SIMTDialect,
 #endif
-                    ::mlir::triton::distributed::DistributedDialect,
-#ifndef TRITON_BUILD_ASCEND
-                    ::mlir::triton::simt::SIMTDialect,
-#endif
-                    LLVM::LLVMDialect, mlir::ub::UBDialect>();
+                LLVM::LLVMDialect, mlir::ub::UBDialect>();
     mlir::LLVM::registerInlinerInterface(registry);
     registerBuiltinDialectTranslation(registry);
     registerLLVMDialectTranslation(registry);
@@ -158,7 +161,7 @@ void init_triton_distributed_ir(py::module &&m) {
   });
 
 // simt ops
-#ifndef TRITON_BUILD_ASCEND
+#ifndef TRITON_USE_ASCEND
   py::class_<triton::simt::BlockYieldOp, OpState>(m, "BlockYieldOp",
                                                   py::module_local());
   py::class_<triton::simt::SIMTExecRegionOp, OpState>(m, "SIMTExecRegionOp",
@@ -178,7 +181,7 @@ void init_triton_distributed_ir(py::module &&m) {
       m, "DistributedOpBuilder", py::module_local(), py::dynamic_attr())
       .def(py::init<MLIRContext *>())
 // SIMT ops
-#ifndef TRITON_BUILD_ASCEND
+#ifndef TRITON_USE_ASCEND
       .def("create_get_thread_id",
            [](TritonOpBuilder &self) -> Value {
              // triton only use 1D thread block

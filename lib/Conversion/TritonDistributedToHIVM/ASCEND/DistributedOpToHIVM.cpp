@@ -34,6 +34,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
 #include <string>
 #include <type_traits>
@@ -87,13 +88,14 @@ public:
       }
     }
     if (auto intTy = llvm::dyn_cast<IntegerType>(type)) {
-      if (intTy.getWidth() == 8) {
+      switch (intTy.getWidth()) {
+      case 8:
         return "int8";
-      } else if (intTy.getWidth() == 16) {
+      case 16:
         return "int16";
-      } else if (intTy.getWidth() == 32) {
+      case 32:
         return "int32";
-      } else if (intTy.getWidth() == 64) {
+      case 64:
         return "int64";
       }
     }
@@ -109,19 +111,25 @@ public:
       symbolName = sym.str();
     }
 
-    if (std::is_same_v<DistOp, distributed::SymmAtOp> ||
-        symbolName == "aclshmem_ptr") {
+    llvm::TypeSwitch<Operation *, void>(op)
+        .Case([&](distributed::SymmAtOp) {
+          auto elemTy =
+              llvm::cast<triton::PointerType>(op->getOperand(0).getType())
+                  .getPointeeType();
+          symbolName = "aclshmem_" + getTypeName(elemTy) + "_ptr";
+        })
+        .Case([&](distributed::GetRankOp) { symbolName = "aclshmem_my_pe"; })
+        .Case(
+            [&](distributed::GetNumRanksOp) { symbolName = "aclshmem_n_pes"; })
+        .Case([&](distributed::NotifyOp notifyOp) {
+          auto typeName = getTypeName(notifyOp.getSignalVal().getType());
+          symbolName = "aclshmem_" + typeName + "_p";
+        });
+
+    if (symbolName == "aclshmem_ptr") {
       auto elemTy = llvm::cast<triton::PointerType>(op->getOperand(0).getType())
                         .getPointeeType();
       symbolName = "aclshmem_" + getTypeName(elemTy) + "_ptr";
-    } else if constexpr (std::is_same_v<DistOp, distributed::GetRankOp>) {
-      symbolName = "aclshmem_my_pe";
-    } else if constexpr (std::is_same_v<DistOp, distributed::GetNumRanksOp>) {
-      symbolName = "aclshmem_n_pes";
-    } else if constexpr (std::is_same_v<DistOp, distributed::NotifyOp>) {
-      auto notifyOp = llvm::cast<distributed::NotifyOp>(op);
-      auto typeName = getTypeName(notifyOp.getSignalVal().getType());
-      symbolName = "aclshmem_" + typeName + "_p";
     }
 
     if (symbolName.empty()) {
@@ -143,8 +151,9 @@ public:
                                         operands, customResults, ValueRange{});
     customOp->setAttrs(op->getAttrs());
     customOp->setAttr("hivm.is_distributed", rewriter.getUnitAttr());
-    if (ASCEND::pipeMap.contains(llvm::StringRef(customName))) {
-      customOp.setPipe(ASCEND::pipeMap.at(llvm::StringRef(customName)));
+    auto pipePair = ASCEND::pipeMap.find(customName);
+    if (pipePair != ASCEND::pipeMap.end()) {
+      customOp.setPipe(pipePair->getSecond());
     } else {
       customOp.setPipe(hivm::PIPE::PIPE_S);
     }

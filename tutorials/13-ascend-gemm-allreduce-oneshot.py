@@ -58,12 +58,10 @@ def kernel_gemm_allreduce(
     BLOCK_SIZE_K: tl.constexpr,
     COMM_BLOCK_SIZE_M: tl.constexpr,
     COMM_BLOCK_SIZE_N: tl.constexpr,
-    is_fp8: tl.constexpr,
 ):
     """Kernel for computing the matmul C = A x B.
     A has shape (M, K), B has shape (K, N) and C has shape (M, N)
     """
-    dtype = tl.float16 if not is_fp8 else tl.float8e4nv
     subblock_idx = sub_vec_id()
     ncore = tl.num_programs(axis=0)
     pid = tl.program_id(axis=0)
@@ -217,7 +215,6 @@ def gemm_allreduce(
         BLOCK_SIZE_K,
         COMM_BLOCK_SIZE_M,
         COMM_BLOCK_SIZE_N,
-        False,
     )
 
 
@@ -267,13 +264,6 @@ def generate_matrices_for_rank(rank, M, N, K, dtype, seed_base=42):
     A = torch.randn([M, K], dtype=dtype)
     B = torch.randn([K, N], dtype=dtype)
     return A, B
-
-
-def synchronized_print(message, rank, world_size):
-    """Print message with rank prefix, synchronized across all ranks"""
-    dist.barrier()  # Ensure all ranks reach here before any printing
-    print(f"[Rank {rank:02d}/{world_size:02d}] {message}", flush=True)
-    dist.barrier()  # Ensure all ranks finish printing before continuing
 
 
 def run_test_distributed():
