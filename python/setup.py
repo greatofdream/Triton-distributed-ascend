@@ -125,6 +125,46 @@ class BackendInstaller:
                 except FileNotFoundError:
                     pass
 
+            if backend_name == "ascend":
+                TA_dir = Path().resolve().parent / "3rdparty/triton-ascend"
+                npuir_path = TA_dir / "third_party/ascend/AscendNPU-IR"
+                TA_patch = TA_dir / "../triton-ascend.patch"
+                npuir_patch = TA_dir / "../AscendNPU-IR.patch"
+                npuir_dirty = subprocess.call(
+                    [
+                        "git",
+                        "diff-index",
+                        "--quiet",
+                        "HEAD",
+                        "--",
+                    ],
+                    cwd=npuir_path,
+                )
+                TA_dirty = subprocess.call(
+                    [
+                        "git",
+                        "diff-index",
+                        "--quiet",
+                        "HEAD",
+                        "--",
+                    ],
+                    cwd=TA_dir,
+                )
+                if not npuir_dirty:
+                    print("AscendNPU-IR is clean, applying patch...")
+                    try:
+                        subprocess.check_call(
+                            ["git", "apply", npuir_patch], cwd=npuir_path
+                        )
+                    except Exception as e:
+                        raise RuntimeError(f"Failed to apply patch: {e}")
+                if not TA_dirty:
+                    print("AscendNPU-IR is clean, applying patch...")
+                    try:
+                        subprocess.check_call(["git", "apply", TA_patch], cwd=TA_dir)
+                    except Exception as e:
+                        raise RuntimeError(f"Failed to apply patch: {e}")
+
             backend_src_dir = os.path.join(root_dir, backend_name)
 
         backend_path = os.path.join(backend_src_dir, "backend")
@@ -947,7 +987,7 @@ class plugin_egg_info(egg_info):
 class plugin_install(install):
 
     def run(self):
-        add_links(external_only=True)
+        add_links(external_only=False)
         super().run()
 
 

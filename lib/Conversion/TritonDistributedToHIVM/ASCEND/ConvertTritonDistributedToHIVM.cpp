@@ -45,13 +45,23 @@ struct ConvertTritonDistributedToHIVM
   void runOnOperation() override {
     MLIRContext *context = &getContext();
     ModuleOp mod = getOperation();
-
+    // Check if the kernel contains tl.dot. Without tl.dot,
+    // the kernel would be pure AIV kernel.
+    bool existDot = false;
+    mod.walk([&](triton::DotOp dotOp) {
+      existDot = true;
+      return WalkResult::interrupt();
+    });
+    mod.walk([&](triton::DotScaledOp dotScaledOp) {
+      existDot = true;
+      return WalkResult::interrupt();
+    });
     RewritePatternSet patterns(context);
     int benefit = patternBenefitPrioritizeOverLLVMConversions;
 
     // Populate patterns to convert distributed ops to hivm.custom
-    mlir::triton::ASCEND::populateDistributedOpToHIVMPatterns(patterns,
-                                                              benefit);
+    mlir::triton::ASCEND::populateDistributedOpToHIVMPatterns(patterns, benefit,
+                                                              existDot);
 
     if (failed(applyPatternsGreedily(mod, std::move(patterns))))
       return signalPassFailure();

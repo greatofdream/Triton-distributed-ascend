@@ -25,11 +25,13 @@
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "triton/Dialect/Triton/IR/Types.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
@@ -51,20 +53,15 @@ class DistributedOpToHIVM : public OpRewritePattern<DistOp> {
 public:
   using OpAdaptor = typename DistOp::Adaptor;
 
-  DistributedOpToHIVM(MLIRContext *context, StringRef customPrefix = "",
+  DistributedOpToHIVM(MLIRContext *context, bool existDot = false,
+                      StringRef customPrefix = "",
                       PatternBenefit benefit = PatternBenefit(1))
-      : OpRewritePattern<DistOp>(context, benefit), customPrefix(customPrefix) {
-  }
+      : OpRewritePattern<DistOp>(context, benefit), existDotFlag(existDot),
+        customPrefix(customPrefix) {}
 
   void inferCoreType(DistOp op) const {
     if constexpr (std::is_same_v<DistOp, distributed::ExternCallOp>) {
       auto externCallOp = llvm::cast<distributed::ExternCallOp>(op);
-      if (llvm::is_contained(ASCEND::mixTypeList, externCallOp.getSymbol())) {
-        op->setAttr(hivm::TCoreTypeAttr::name,
-                    hivm::TCoreTypeAttr::get(op->getContext(),
-                                             hivm::TCoreType::CUBE_AND_VECTOR));
-        return;
-      }
       if (llvm::is_contained(ASCEND::vecTypeList, externCallOp.getSymbol())) {
         op->setAttr(hivm::TCoreTypeAttr::name,
                     hivm::TCoreTypeAttr::get(op->getContext(),
@@ -72,9 +69,10 @@ public:
         return;
       }
     }
+    auto coreType = existDotFlag ? hivm::TCoreType::CUBE_AND_VECTOR
+                                 : hivm::TCoreType::VECTOR;
     op->setAttr(hivm::TCoreTypeAttr::name,
-                hivm::TCoreTypeAttr::get(op->getContext(),
-                                         hivm::TCoreType::CUBE_OR_VECTOR));
+                hivm::TCoreTypeAttr::get(op->getContext(), coreType));
   }
 
   std::string getTypeName(Type type) const {
@@ -99,6 +97,14 @@ public:
         return "int64";
       }
     }
+    if (auto pointerTy = llvm::dyn_cast<PointerType>(type)) {
+      return getTypeName(pointerTy.getPointeeType()) + "_ptr_1d";
+    }
+    if (auto tensorTy = llvm::dyn_cast<RankedTensorType>(type)) {
+      auto pointerTy = llvm::cast<PointerType>(tensorTy.getElementType());
+      return getTypeName(pointerTy.getPointeeType()) + "_ptr_" +
+             char('0' + tensorTy.getRank()) + "d";
+    }
     assert(false && "unsupport type");
   }
 
@@ -110,13 +116,14 @@ public:
     if (auto sym = op->template getAttrOfType<StringAttr>("symbol")) {
       symbolName = sym.str();
     }
+    bool hasSideEffect = true;
 
     llvm::TypeSwitch<Operation *, void>(op)
         .Case([&](distributed::SymmAtOp) {
           auto elemTy =
               llvm::cast<triton::PointerType>(op->getOperand(0).getType())
                   .getPointeeType();
-          symbolName = "aclshmem_" + getTypeName(elemTy) + "_ptr";
+          symbolName = "aclshmem_ptr_" + getTypeName(elemTy);
         })
         .Case([&](distributed::GetRankOp) { symbolName = "aclshmem_my_pe"; })
         .Case(
@@ -124,20 +131,37 @@ public:
         .Case([&](distributed::NotifyOp notifyOp) {
           auto typeName = getTypeName(notifyOp.getSignalVal().getType());
           symbolName = "aclshmem_" + typeName + "_p";
+        })
+        .Case([&](distributed::ConsumeTokenOp consumeTokenOp) {
+          auto typeName = getTypeName(consumeTokenOp.getInput().getType());
+          symbolName = "aclshmem_consume_token_" + typeName;
+        })
+        .Case([&](distributed::WaitOp waitOp) {
+          auto typeName = getTypeName(
+              llvm::cast<PointerType>(waitOp.getBarrierPtr().getType())
+                  .getPointeeType());
+          symbolName = "aclshmem_wait_" + typeName;
         });
 
     if (symbolName == "aclshmem_ptr") {
       auto elemTy = llvm::cast<triton::PointerType>(op->getOperand(0).getType())
                         .getPointeeType();
-      symbolName = "aclshmem_" + getTypeName(elemTy) + "_ptr";
+      symbolName = "aclshmem_ptr_" + getTypeName(elemTy);
     }
 
     if (symbolName.empty()) {
       symbolName = op->getName().getStringRef().drop_front(
           ASCEND::distributedDialectPrefixLen);
     }
+    if (!llvm::is_contained(ASCEND::sideEffectSymbols, symbolName)) {
+      hasSideEffect = false;
+    }
     std::string customName = customPrefix + "." + symbolName;
-    auto operands = op->getOperands();
+    ValueRange operands = op->getOperands();
+    if (symbolName == "aclshmem_my_pe" || symbolName == "aclshmem_n_pes") {
+      // TODO: Support device mesh
+      operands = ValueRange();
+    }
     llvm::SmallVector<Value> customResults;
     for (auto res : op->getResults()) {
       if (auto tensorTy = llvm::dyn_cast<RankedTensorType>(res.getType())) {
@@ -168,6 +192,9 @@ public:
       customOp->setAttr(ConverterUtils::customSrcPtrIndexAttrName,
                         rewriter.getDenseI32ArrayAttr({0}));
     }
+    if (!hasSideEffect) {
+      customOp->setAttr("no_side_effect", rewriter.getUnitAttr());
+    }
     // Replace the original op with the custom op
     if (op->getNumResults() == 0) {
       rewriter.eraseOp(op);
@@ -180,14 +207,15 @@ public:
 
 private:
   std::string customPrefix;
+  bool existDotFlag;
 };
 
 /// Helper function to register distributed op to hivm.custom patterns
 template <typename... Args>
-void registerDistributedOpToHIVM(RewritePatternSet &patterns,
+void registerDistributedOpToHIVM(RewritePatternSet &patterns, bool existDot,
                                  StringRef calleePrefix = "",
                                  PatternBenefit benefit = PatternBenefit(1)) {
-  patterns.add<DistributedOpToHIVM<Args>...>(patterns.getContext(),
+  patterns.add<DistributedOpToHIVM<Args>...>(patterns.getContext(), existDot,
                                              calleePrefix, benefit);
 }
 
@@ -195,12 +223,12 @@ void registerDistributedOpToHIVM(RewritePatternSet &patterns,
 
 /// Populate the pattern set with distributed op to hivm.custom patterns
 void mlir::triton::ASCEND::populateDistributedOpToHIVMPatterns(
-    RewritePatternSet &patterns, PatternBenefit benefit) {
+    RewritePatternSet &patterns, PatternBenefit benefit, bool existDot) {
   // Use the template function to register all distributed ops
   // All ops convert to hivm.custom with the name "dist.<op_name>"
   registerDistributedOpToHIVM<distributed::GetRankOp,
                               distributed::GetNumRanksOp, distributed::SymmAtOp,
                               distributed::WaitOp, distributed::ConsumeTokenOp,
                               distributed::NotifyOp, distributed::ExternCallOp>(
-      patterns, "dist", benefit);
+      patterns, existDot, "dist", benefit);
 }
