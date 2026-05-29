@@ -149,17 +149,14 @@ git submodule update --init --depth=1
 cd 3rdparty/triton-ascend
 git submodule update --init --depth=1
 
-# triton-ascend 兼容修改 patch 应用
-git apply ../../triton-ascend.patch
-
 cd ../shmem/
 # shmem构建命令
 bash scripts/build.sh -python_extension
 pip install dist/shmem-xxx.whl
 
-cd ../../
+cd ../../python
 # triton-distributed-ascend构建命令
-LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNEL=OFF pip install ./python --verbose --no-build-isolation
+LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNEL=OFF python setup.py install
 ```
 
 **构建参数说明：**
