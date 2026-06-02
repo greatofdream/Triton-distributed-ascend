@@ -123,6 +123,51 @@ class BackendInstaller:
                     pass
 
             backend_src_dir = os.path.join(root_dir, backend_name)
+        else:
+            if backend_name == "ascend":
+                backend_dir = (
+                    Path().resolve().parent
+                    / "3rdparty/triton-ascend/third_party/ascend"
+                )
+                TA_dir = Path().resolve().parent / "3rdparty/triton-ascend"
+                TA_patch = Path().resolve().parent / "3rdparty/triton-ascend.patch"
+                TA_dirty = subprocess.call(
+                    [
+                        "git",
+                        "diff-index",
+                        "--quiet",
+                        "HEAD",
+                        "--",
+                    ],
+                    cwd=TA_dir,
+                )
+                npuir_path = backend_dir / "AscendNPU-IR"
+                patch_dir = backend_dir / "patches"
+                npuir_dirty = subprocess.call(
+                    [
+                        "git",
+                        "diff-index",
+                        "--quiet",
+                        "HEAD",
+                        "--",
+                    ],
+                    cwd=npuir_path,
+                )
+                if not npuir_dirty:
+                    print("AscendNPU-IR is clean, applying patch...")
+                    patch_path = patch_dir / "AscendNPU-IR-tightly-coupled-buffer.patch"
+                    try:
+                        subprocess.check_call(
+                            ["git", "apply", patch_path], cwd=npuir_path
+                        )
+                    except Exception as e:
+                        raise RuntimeError(f"Failed to apply patch: {e}")
+                if not TA_dirty:
+                    print("triton-ascend is clean, applying patch...")
+                    try:
+                        subprocess.check_call(["git", "apply", TA_patch], cwd=TA_dir)
+                    except Exception as e:
+                        raise RuntimeError(f"Failed to apply patch: {e}")
 
         backend_path = os.path.join(backend_src_dir, "backend")
         assert os.path.exists(backend_path), f"{backend_path} does not exist!"
@@ -850,7 +895,7 @@ class plugin_egg_info(egg_info):
 class plugin_install(install):
 
     def run(self):
-        add_links(external_only=True)
+        add_links(external_only=False)
         super().run()
 
 
@@ -873,27 +918,26 @@ package_data = {
 }
 
 
-def get_extra_packages(extra_name):
+def get_language_extra_packages():
     packages = []
-    extra_file_extensions = {"language": (".py"), "tools": (".c", ".h", ".cpp")}
-    assert extra_name in extra_file_extensions, f"{extra_name} extra is not valid"
-
     for backend in backends:
-        backend_extra_dir = getattr(backend, f"{extra_name}_dir", None)
-        if backend_extra_dir is None:
+        if backend.language_dir is None:
             continue
 
-        # Walk the specified directory of each backend to enumerate
-        # any subpackages, which will be added to extra_package.
-        for dir, dirs, files in os.walk(backend_extra_dir, followlinks=True):
-            if not any(f for f in files if f.endswith(extra_file_extensions[extra_name])) or dir == backend_extra_dir:
-                # Ignore directories with no relevant files
-                # or the root directory
+        # Walk the `language` directory of each backend to enumerate
+        # any subpackages, which will be added to `triton.language.extra`.
+        for dir, dirs, files in os.walk(backend.language_dir, followlinks=True):
+            if (
+                not any(f for f in files if f.endswith(".py"))
+                or dir == backend.language_dir
+            ):
+                # Ignore directories with no python files.
+                # Also ignore the root directory which corresponds to
+                # "triton/language/extra".
                 continue
-            subpackage = os.path.relpath(dir, backend_extra_dir)
-            package = os.path.join(f"triton/{extra_name}/extra", subpackage)
+            subpackage = os.path.relpath(dir, backend.language_dir)
+            package = os.path.join("triton/language/extra", subpackage)
             packages.append(package)
-
     return list(packages)
 
 
@@ -912,8 +956,7 @@ def get_packages():
         "triton/extension/buffer/language",
     ]
     _packages += [f'triton/backends/{backend.name}' for backend in backends]
-    _packages += get_extra_packages("language")
-    _packages += get_extra_packages("tools")
+    _packages += get_language_extra_packages()
     if check_env_flag("TRITON_BUILD_PROTON", "ON"):  # Default ON
         _packages += ["triton/profiler"]
     if check_env_flag("TRITON_BUILD_DISTRIBUTED", "ON"):  # Default ON
