@@ -25,15 +25,18 @@
 #include "bishengir/Dialect/Annotation/IR/Annotation.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/Tensor/IR/Tensor.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
+#include "triton/Dialect/Triton/IR/Types.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
 #include <string>
 #include <type_traits>
@@ -58,12 +61,6 @@ public:
   void inferCoreType(DistOp op) const {
     if constexpr (std::is_same_v<DistOp, distributed::ExternCallOp>) {
       auto externCallOp = llvm::cast<distributed::ExternCallOp>(op);
-      if (llvm::is_contained(ASCEND::mixTypeList, externCallOp.getSymbol())) {
-        op->setAttr(hivm::TCoreTypeAttr::name,
-                    hivm::TCoreTypeAttr::get(op->getContext(),
-                                             hivm::TCoreType::CUBE_AND_VECTOR));
-        return;
-      }
       if (llvm::is_contained(ASCEND::vecTypeList, externCallOp.getSymbol())) {
         op->setAttr(hivm::TCoreTypeAttr::name,
                     hivm::TCoreTypeAttr::get(op->getContext(),
@@ -73,7 +70,7 @@ public:
     }
     op->setAttr(hivm::TCoreTypeAttr::name,
                 hivm::TCoreTypeAttr::get(op->getContext(),
-                                         hivm::TCoreType::CUBE_OR_VECTOR));
+                                         hivm::TCoreType::CUBE_AND_VECTOR));
   }
 
   std::string getTypeName(Type type) const {
@@ -87,15 +84,24 @@ public:
       }
     }
     if (auto intTy = llvm::dyn_cast<IntegerType>(type)) {
-      if (intTy.getWidth() == 8) {
+      switch (intTy.getWidth()) {
+      case 8:
         return "int8";
-      } else if (intTy.getWidth() == 16) {
+      case 16:
         return "int16";
-      } else if (intTy.getWidth() == 32) {
+      case 32:
         return "int32";
-      } else if (intTy.getWidth() == 64) {
+      case 64:
         return "int64";
       }
+    }
+    if (auto pointerTy = llvm::dyn_cast<PointerType>(type)) {
+      return getTypeName(pointerTy.getPointeeType()) + "_ptr_1d";
+    }
+    if (auto tensorTy = llvm::dyn_cast<RankedTensorType>(type)) {
+      auto pointerTy = llvm::cast<PointerType>(tensorTy.getElementType());
+      return getTypeName(pointerTy.getPointeeType()) + "_ptr_" +
+             char('0' + tensorTy.getRank()) + "d";
     }
     assert(false && "unsupport type");
   }
@@ -108,28 +114,52 @@ public:
     if (auto sym = op->template getAttrOfType<StringAttr>("symbol")) {
       symbolName = sym.str();
     }
+    bool hasSideEffect = true;
 
-    if (std::is_same_v<DistOp, distributed::SymmAtOp> ||
-        symbolName == "aclshmem_ptr") {
+    llvm::TypeSwitch<Operation *, void>(op)
+        .Case([&](distributed::SymmAtOp) {
+          auto elemTy =
+              llvm::cast<triton::PointerType>(op->getOperand(0).getType())
+                  .getPointeeType();
+          symbolName = "aclshmem_ptr_" + getTypeName(elemTy);
+        })
+        .Case([&](distributed::GetRankOp) { symbolName = "aclshmem_my_pe"; })
+        .Case(
+            [&](distributed::GetNumRanksOp) { symbolName = "aclshmem_n_pes"; })
+        .Case([&](distributed::NotifyOp notifyOp) {
+          auto typeName = getTypeName(notifyOp.getSignalVal().getType());
+          symbolName = "aclshmem_" + typeName + "_p";
+        })
+        .Case([&](distributed::ConsumeTokenOp consumeTokenOp) {
+          auto typeName = getTypeName(consumeTokenOp.getInput().getType());
+          symbolName = "aclshmem_consume_token_" + typeName;
+        })
+        .Case([&](distributed::WaitOp waitOp) {
+          auto typeName = getTypeName(
+              llvm::cast<PointerType>(waitOp.getBarrierPtr().getType())
+                  .getPointeeType());
+          symbolName = "aclshmem_wait_" + typeName;
+        });
+
+    if (symbolName == "aclshmem_ptr") {
       auto elemTy = llvm::cast<triton::PointerType>(op->getOperand(0).getType())
                         .getPointeeType();
-      symbolName = "aclshmem_" + getTypeName(elemTy) + "_ptr";
-    } else if constexpr (std::is_same_v<DistOp, distributed::GetRankOp>) {
-      symbolName = "aclshmem_my_pe";
-    } else if constexpr (std::is_same_v<DistOp, distributed::GetNumRanksOp>) {
-      symbolName = "aclshmem_n_pes";
-    } else if constexpr (std::is_same_v<DistOp, distributed::NotifyOp>) {
-      auto notifyOp = llvm::cast<distributed::NotifyOp>(op);
-      auto typeName = getTypeName(notifyOp.getSignalVal().getType());
-      symbolName = "aclshmem_" + typeName + "_p";
+      symbolName = "aclshmem_ptr_" + getTypeName(elemTy);
     }
 
     if (symbolName.empty()) {
       symbolName = op->getName().getStringRef().drop_front(
           ASCEND::distributedDialectPrefixLen);
     }
+    if (!llvm::is_contained(ASCEND::sideEffectSymbols, symbolName)) {
+      hasSideEffect = false;
+    }
     std::string customName = customPrefix + "." + symbolName;
-    auto operands = op->getOperands();
+    ValueRange operands = op->getOperands();
+    if (symbolName == "aclshmem_my_pe" || symbolName == "aclshmem_n_pes") {
+      // not support device mesh
+      operands = ValueRange();
+    }
     llvm::SmallVector<Value> customResults;
     for (auto res : op->getResults()) {
       if (auto tensorTy = llvm::dyn_cast<RankedTensorType>(res.getType())) {
@@ -143,8 +173,9 @@ public:
                                         operands, customResults, ValueRange{});
     customOp->setAttrs(op->getAttrs());
     customOp->setAttr("hivm.is_distributed", rewriter.getUnitAttr());
-    if (ASCEND::pipeMap.contains(llvm::StringRef(customName))) {
-      customOp.setPipe(ASCEND::pipeMap.at(llvm::StringRef(customName)));
+    auto pipePair = ASCEND::pipeMap.find(customName);
+    if (pipePair != ASCEND::pipeMap.end()) {
+      customOp.setPipe(pipePair->getSecond());
     } else {
       customOp.setPipe(hivm::PIPE::PIPE_S);
     }
@@ -158,6 +189,9 @@ public:
                             rewriter.getUnitAttr());
       customOp->setAttr(ConverterUtils::customSrcPtrIndexAttrName,
                         rewriter.getDenseI32ArrayAttr({0}));
+    }
+    if (!hasSideEffect) {
+      customOp->setAttr("no_side_effect", rewriter.getUnitAttr());
     }
     // Replace the original op with the custom op
     if (op->getNumResults() == 0) {

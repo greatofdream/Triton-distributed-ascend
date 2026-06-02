@@ -401,6 +401,7 @@ if(TRITON_BUILD_PYTHON_MODULE)
     target_link_libraries(triton PRIVATE z)
   endif()
   target_link_options(triton PRIVATE ${LLVM_LDFLAGS})
+  add_library(entryC SHARED ${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/lib/runtime/libentry/libentry.cpp)
 
   if (NOT DEFINED LLVM_SYSPATH)
       message(FATAL_ERROR "LLVM_SYSPATH must be set.")

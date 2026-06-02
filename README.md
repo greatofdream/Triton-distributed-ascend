@@ -81,6 +81,49 @@ source /usr/local/Ascend/ascend-toolkit/set_env.sh
 pip install -r requirements.txt
 ```
 
+#### 代码准备: `git checkout` 检出指定版本的LLVM
+
+   ```bash
+   git clone --no-checkout https://github.com/llvm/llvm-project.git
+   cd llvm-project
+   git checkout b5cc222d7429fe6f18c787f633d5262fac2e676f
+   ```
+
+#### clang构建安装LLVM
+
+- 步骤1：使用clang安装LLVM，环境上请安装clang、lld，并指定版本（推荐版本clang>=15，lld>=15），
+  如未安装，请按下面指令安装clang、lld、ccache：
+
+  ```bash
+  apt-get install -y clang-15 lld-15 ccache
+  ```
+
+- 步骤2：设置环境变量 LLVM_INSTALL_PREFIX 为您的目标安装路径：
+
+   ```bash
+   export LLVM_INSTALL_PREFIX=/path/to/llvm-install
+   ```
+
+- 步骤3：执行以下命令进行构建和安装LLVM：
+
+  ```bash
+  cd {PATH_TO}/llvm_project # 路径为用户拉取LLVM代码的路径,需根据实际调整
+  mkdir build
+  cd build
+  cmake ../llvm \
+    -G Ninja \
+    -DCMAKE_C_COMPILER=/usr/bin/clang-15 \
+    -DCMAKE_CXX_COMPILER=/usr/bin/clang++-15 \
+    -DCMAKE_LINKER=/usr/bin/lld-15 \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DLLVM_ENABLE_ASSERTIONS=ON \
+    -DLLVM_ENABLE_PROJECTS="mlir;llvm;lld" \
+    -DLLVM_TARGETS_TO_BUILD="host;NVPTX;AMDGPU" \
+    -DLLVM_ENABLE_LLD=ON \
+    -DCMAKE_INSTALL_PREFIX=${LLVM_INSTALL_PREFIX}
+  ninja install
+  ```
+
 ### 3. 源码编译
 
 ```bash
@@ -93,12 +136,9 @@ git submodule update --init --depth=1
 cd 3rdparty/triton-ascend
 git submodule update --init --depth=1
 
-# triton-ascend 兼容修改 patch 应用
-git apply ../../triton-ascend.patch
-
 # 构建命令
-cd ../../
-TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNEL=OFF TRITON_PLUGIN_DIRS=${REPO_PATH}/3rdparty/triton-ascend/third_party/ascend pip install ./python --verbose --no-build-isolation
+cd ../../python
+LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNEL=OFF TRITON_PLUGIN_DIRS=${REPO_PATH}/3rdparty/triton-ascend/third_party/ascend python setup.py install
 ```
 
 **构建参数说明：**
