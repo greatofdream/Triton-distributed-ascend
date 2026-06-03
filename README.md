@@ -172,7 +172,7 @@ LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_
    # 设置CANN环境变量（以root用户默认安装路径`/usr/local/Ascend`为例）
    source /usr/local/Ascend/ascend-toolkit/set_env.sh
    # 运行tutorials示例：
-   torchrun --nproc-per-node=2 tutorials/11-ascend-allgather-gemm.py
+   torchrun --nproc-per-node=2 tutorials/ascend/01-ascend-allgather-gemm.py
 ```
 
 ## 🤝 贡献指南
