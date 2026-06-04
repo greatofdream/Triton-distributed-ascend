@@ -98,6 +98,9 @@ def shmem_kernel_module_init_hook(*args, **kwargs) -> None:
         if "mxshmem" in kernel.asm['ttir']:
             import pymxshmem
             pymxshmem.mxshmemx_mcmodule_init(kernel_module)
+    elif is_ascend():
+        extern_libs = {"libshmem": str("")}
+        return extern_libs
     else:
         raise ValueError("Unsupported device type for shmem kernel module init hook.")
 
