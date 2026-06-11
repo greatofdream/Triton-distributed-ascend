@@ -125,10 +125,6 @@ class BackendInstaller:
             backend_src_dir = os.path.join(root_dir, backend_name)
         else:
             if backend_name == "ascend":
-                backend_dir = (
-                    Path().resolve().parent
-                    / "3rdparty/triton-ascend/third_party/ascend"
-                )
                 TA_dir = Path().resolve().parent / "3rdparty/triton-ascend"
                 TA_patch = Path().resolve().parent / "3rdparty/triton-ascend.patch"
                 TA_dirty = subprocess.call(
@@ -141,27 +137,6 @@ class BackendInstaller:
                     ],
                     cwd=TA_dir,
                 )
-                npuir_path = backend_dir / "AscendNPU-IR"
-                patch_dir = backend_dir / "patches"
-                npuir_dirty = subprocess.call(
-                    [
-                        "git",
-                        "diff-index",
-                        "--quiet",
-                        "HEAD",
-                        "--",
-                    ],
-                    cwd=npuir_path,
-                )
-                if not npuir_dirty:
-                    print("AscendNPU-IR is clean, applying patch...")
-                    patch_path = patch_dir / "AscendNPU-IR-tightly-coupled-buffer.patch"
-                    try:
-                        subprocess.check_call(
-                            ["git", "apply", patch_path], cwd=npuir_path
-                        )
-                    except Exception as e:
-                        raise RuntimeError(f"Failed to apply patch: {e}")
                 if not TA_dirty:
                     print("triton-ascend is clean, applying patch...")
                     try:

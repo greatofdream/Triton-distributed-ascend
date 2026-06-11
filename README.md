@@ -49,7 +49,7 @@ Triton-distributed-ascend 仓库关键目录如下所示：
 
 ### 软件要求
 
-- **CANN 版本**：CANN 8.2 或更高版本
+- **CANN 版本**：CANN 9.1 或更高版本
   - 请参考 [CANN 社区版文档](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha002/softwareinst/instg/instg_quick.html?Mode=PmIns&OS=openEuler&Software=cannToolKit)
 - **PyTorch**：支持 PyTorch 2.0 或更高版本
 - **torch_npu**：根据 PyTorch 版本选择对应的 torch_npu 插件
@@ -123,6 +123,16 @@ pip install -r requirements.txt
     -DCMAKE_INSTALL_PREFIX=${LLVM_INSTALL_PREFIX}
   ninja install
   ```
+
+#### 构建安装AscendNPU-IR
+```bash
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+git clone https://gitcode.com/Ascend/AscendNPU-IR.git
+cd AscendNPU-IR
+git submodule update --init --depth=1
+mkdir build
+./build-tools/build.sh -o ./build -t --build-type Release --apply-patches --bisheng-compile=$ASCEND_HOME_PATH/bin --build-shmem-template
+```
 
 ### 3. 源码编译
 
