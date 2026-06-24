@@ -107,7 +107,7 @@ def remote_ptr(local_ptr, pe, _semantic=None):
             + core.dtype.OTHER_TYPES
             for pe_dtype in ["int32", "uint32"]
         },
-        is_pure=False,
+        is_pure=True,
         _semantic=_semantic,
     )
 
