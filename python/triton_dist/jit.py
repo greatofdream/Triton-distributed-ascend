@@ -33,7 +33,7 @@ import warnings
 
 import triton
 from triton import knobs
-from triton_dist.utils import is_cuda, is_hip, is_maca, HIP_CHECK
+from triton_dist.utils import is_ascend, is_cuda, is_hip, is_maca, HIP_CHECK
 if is_cuda():
     from triton.runtime.errors import PTXASError
 from triton.runtime.jit import JITFunction, KernelInterface
@@ -139,6 +139,10 @@ def get_shmem_extern_lib() -> Dict[str, str]:
         from .utils import _get_mxshmem_libdevice
         mxshmem_lib = _get_mxshmem_libdevice()
         extern_libs = {"libshmem": str(mxshmem_lib)}
+        return extern_libs
+    
+    elif is_ascend():
+        extern_libs = {"libshmem": str("")}
         return extern_libs
 
     else:
