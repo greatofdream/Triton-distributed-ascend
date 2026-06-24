@@ -27,7 +27,9 @@ def _is_local_ash_master_addr():
 
 
 @triton.jit
-def barrier_all_putmem_signal_kernel(sync_ptr, epoch, world_size, my_rank):
+def barrier_all_putmem_signal_kernel(
+    sync_ptr, epoch, world_size: tl.constexpr, my_rank: tl.constexpr
+):
     """Inter-node barrier using putmem + signal_wait_until."""
     if tl.program_id(axis=0) == 0:
         tl.store(sync_ptr + my_rank, epoch)  # source buffer for putmem
@@ -47,32 +49,35 @@ def barrier_all_putmem_signal_kernel(sync_ptr, epoch, world_size, my_rank):
             peer += 1
 
 
-def barrier_all_putmem_signal(sync_ptr, epoch, world_size, my_rank):
+def barrier_all_putmem_signal(
+    sync_ptr, epoch, world_size: tl.constexpr, my_rank: tl.constexpr
+):
     epoch += 1
     barrier_all_putmem_signal_kernel[(1, 1, 1)](sync_ptr, epoch, world_size, my_rank)
+    return epoch
 
 
 @triton.jit
-def putmem_kernel(src, dst, nbytes, peer_rank):
+def putmem_kernel(src, dst, nbytes: tl.constexpr, peer_rank: tl.constexpr):
     if tl.program_id(axis=0) == 0:
         libshmem_device.putmem(dst, src, nbytes, peer_rank)
 
 
 @triton.jit
-def getmem_kernel(src, dst, nbytes, peer_rank):
+def getmem_kernel(src, dst, nbytes: tl.constexpr, peer_rank: tl.constexpr):
     if tl.program_id(axis=0) == 0:
         libshmem_device.getmem(dst, src, nbytes, peer_rank)
 
 
 @triton.jit
-def putmem_nbi_kernel(src, dst, nbytes, peer_rank):
+def putmem_nbi_kernel(src, dst, nbytes: tl.constexpr, peer_rank: tl.constexpr):
     if tl.program_id(axis=0) == 0:
         libshmem_device.putmem_nbi(dst, src, nbytes, peer_rank)
         libshmem_device.quiet()
 
 
 @triton.jit
-def getmem_nbi_kernel(src, dst, nbytes, peer):
+def getmem_nbi_kernel(src, dst, nbytes: tl.constexpr, peer: tl.constexpr):
     if tl.program_id(axis=0) == 0:
         libshmem_device.getmem_nbi(dst, src, nbytes, peer)
         libshmem_device.quiet()
@@ -110,50 +115,46 @@ def run_test_distributed(rank, world_size):
         [world_size], dtype=torch.int32, device_id=rank
     )
 
+    signal_ptr.zero_()
     nbytes = TEST_ELEMS * src.element_size()
     barrier_epoch = 0
-    src.copy_(torch.arange(TEST_ELEMS, dtype=torch.int32).npu() + rank * 1000)
+    src.copy_(
+        torch.arange(TEST_ELEMS, dtype=torch.int32, device=src.device) + rank * 1000
+    )
     expected = _build_expected(rank, world_size, TEST_ELEMS)
 
     def _reset_buffer():
-        signal_ptr.zero_()
-        dst.copy_(torch.full([TEST_ELEMS], -1, dtype=torch.int32).npu())
+        dst.fill_(-1)
 
     _reset_buffer()
 
     putmem_kernel[1, 1, 1](src, dst, nbytes, send_peer)
-    barrier_all_putmem_signal(signal_ptr, barrier_epoch, world_size, rank)
-
+    barrier_epoch = barrier_all_putmem_signal(
+        signal_ptr, barrier_epoch, world_size, rank
+    )  # dist.barrier() also works here.
     assert torch.equal(dst.cpu(), expected), f"Rank {rank}: putmem mismatch"
     print(f"Rank {rank}: putmem OK")
 
     _reset_buffer()
 
     putmem_nbi_kernel[1, 1, 1](src, dst, nbytes, send_peer)
-    barrier_all_putmem_signal(signal_ptr, barrier_epoch, world_size, rank)
-
+    dist.barrier()  # We can also use barrier_all_putmem_signal kernel here.
     assert torch.equal(dst.cpu(), expected), f"Rank {rank}: putmem_nbi mismatch"
     print(f"Rank {rank}: putmem_nbi OK")
 
     _reset_buffer()
 
     getmem_kernel[1, 1, 1](src, dst, nbytes, recv_peer)
-    barrier_all_putmem_signal(signal_ptr, barrier_epoch, world_size, rank)
     assert torch.equal(dst.cpu(), expected), f"Rank {rank}: getmem mismatch"
     print(f"Rank {rank}: getmem OK")
 
     _reset_buffer()
 
     getmem_nbi_kernel[1, 1, 1](src, dst, nbytes, recv_peer)
-    barrier_all_putmem_signal(signal_ptr, barrier_epoch, world_size, rank)
     assert torch.equal(dst.cpu(), expected), f"Rank {rank}: getmem_nbi mismatch"
     print(f"Rank {rank}: getmem_nbi OK")
 
-    import time
-
-    time.sleep(
-        2.5
-    )  # Avoid race condition where shmem finalized before all ranks exit barrier.
+    dist.barrier()  # sync before freeing tensor to avoid race condition
 
     ash.aclshmem_free_tensor(src)
     ash.aclshmem_free_tensor(dst)
@@ -179,7 +180,14 @@ def main():
             local_rank
         )  # use local_rank for true inter-node with >1 physical nodes
 
-    dist.init_process_group(backend="hccl", init_method="env://")
+    dist.init_process_group(
+        backend="hccl",
+        init_method="env://",
+        device_id=torch.device(f"npu:{torch.npu.current_device()}"),
+    )
+
+    # Force HCCL Comm init before ACLSHMEM init
+    dist.barrier()
 
     try:
         run_test_distributed(rank, world_size)
