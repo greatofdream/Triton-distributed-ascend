@@ -263,7 +263,7 @@ def signal_wait_until(sig_addr, cmp_, cmp_val, _builder=None):
                 tl.int32,
                 tl.int32,
              ): (
-                f"aclshmem_{DTYPE_TO_KERNEL_SUFFIX[core_dtype]}_wait_until",
+                f"aclshmem_wait_until_{DTYPE_TO_KERNEL_SUFFIX[core_dtype]}",
                 tl.int32,
             )
             for core_dtype in RMA_DTYPES
