@@ -249,14 +249,14 @@ def signal_op(sig_addr, signal, sig_op, pe, _semantic=None):
 
 
 @core.extern
-def signal_wait_until(sig_addr, cmp_, cmp_val, _builder=None):
+def signal_wait_until(sig_addr, cmp_, cmp_val, _semantic=None):
     return extern_call(
         "libshmem_device",
         "",
         [
             sig_addr,
-            tl.cast(cmp_, tl.int32, _builder=_builder),
-            tl.cast(cmp_val, tl.int32, _builder=_builder),
+            tl.cast(cmp_, tl.int32, _semantic=_semantic),
+            tl.cast(cmp_val, tl.int32, _semantic=_semantic),
         ],
         {
             (
@@ -270,7 +270,7 @@ def signal_wait_until(sig_addr, cmp_, cmp_val, _builder=None):
             for core_dtype in RMA_DTYPES
         },
         is_pure=False,
-        _builder=_builder,
+        _semantic=_semantic,
     )
 
 @core.extern
