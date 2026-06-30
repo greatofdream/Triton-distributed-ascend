@@ -276,7 +276,7 @@ def run_test_distributed():
         if any(r.item() == 0 for r in all_passed):
             raise AssertionError(f"Parameter Sweep failed at case: S={S}, H={H}")
 
-    _ = ash.aclshmem_finialize()
+    _ = ash.aclshmem_finalize()
 
 
 if __name__ == "__main__":
