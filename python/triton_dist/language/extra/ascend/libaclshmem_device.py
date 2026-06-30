@@ -69,6 +69,55 @@ def n_pes(_semantic=None):
 
 
 @core.extern
+def team_my_pe(team, _semantic=None):
+    return extern_call(
+        "libshmem_device",
+        "",
+        [tl.cast(team, tl.int32, _semantic=_semantic)],
+        {
+            (tl.int32,): ("aclshmem_team_my_pe", core.dtype("int32")),
+        },
+        is_pure=True,
+        _semantic=_semantic,
+    )
+
+
+@core.extern
+def team_n_pes(team, _semantic=None):
+    return extern_call(
+        "libshmem_device",
+        "",
+        [tl.cast(team, tl.int32, _semantic=_semantic)],
+        {
+            (tl.int32,): ("aclshmem_team_n_pes", core.dtype("int32")),
+        },
+        is_pure=True,
+        _semantic=_semantic,
+    )
+
+
+@core.extern
+def team_translate_pe(src_team, pe_in_src_team, dest_team, _semantic=None):
+    return extern_call(
+        "libshmem_device",
+        "",
+        [
+            tl.cast(src_team, tl.int32, _semantic=_semantic),
+            tl.cast(pe_in_src_team, tl.int32, _semantic=_semantic),
+            tl.cast(dest_team, tl.int32, _semantic=_semantic),
+        ],
+        {
+            (tl.int32, tl.int32, tl.int32): (
+                "aclshmem_team_translate_pe",
+                core.dtype("int32"),
+            ),
+        },
+        is_pure=True,
+        _semantic=_semantic,
+    )
+
+
+@core.extern
 def int_p(dest, value, pe, _semantic=None):
     # force have a return value, even not used.
     return extern_call(
@@ -138,6 +187,35 @@ def barrier_all_vec(_semantic=None):
         is_pure=False,
         _semantic=_semantic,
     )
+
+
+@core.extern
+def barrier(team, _semantic=None):
+    return extern_call(
+        "libshmem_device",
+        "",
+        [tl.cast(team, tl.int32, _semantic=_semantic)],
+        {
+            (tl.int32,): ("aclshmem_barrier", ()),
+        },
+        is_pure=False,
+        _semantic=_semantic,
+    )
+
+
+@core.extern
+def barrier_vec(team, _semantic=None):
+    return extern_call(
+        "libshmem_device",
+        "",
+        [tl.cast(team, tl.int32, _semantic=_semantic)],
+        {
+            (tl.int32,): ("aclshmemx_barrier_vec", ()),
+        },
+        is_pure=False,
+        _semantic=_semantic,
+    )
+
 
 @core.extern
 def _rma_mem_impl(dest, source, elem_size, pe, op: core.constexpr, _semantic=None):

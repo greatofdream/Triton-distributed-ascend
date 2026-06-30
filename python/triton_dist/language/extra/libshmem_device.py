@@ -122,6 +122,12 @@ def barrier(team, _semantic=None): ...
 
 
 @_shmem_module.dispatch
+def barrier_vec(team, _semantic=None):
+    """ACLSHMEM Only"""
+    ...
+
+
+@_shmem_module.dispatch
 def barrier_block(team, _semantic=None): ...
 
 
@@ -518,9 +524,13 @@ MORI_AMO_COMPARE_SWAP = 21
 MORI_AMO_OP_SENTINEL = sys.maxsize
 
 
+# aclshmem_team_t
+ACLSHMEM_TEAM_INVALID = -1
+ACLSHMEM_TEAM_WORLD = 0
+
 # aclshmem_cmp_op_type_t
 ACLSHMEM_CMP_EQ = 0
-ACLSHMEM_CMP_NE = 1 
+ACLSHMEM_CMP_NE = 1
 ACLSHMEM_CMP_GT = 2
 ACLSHMEM_CMP_GE = 3
 ACLSHMEM_CMP_LT = 4
