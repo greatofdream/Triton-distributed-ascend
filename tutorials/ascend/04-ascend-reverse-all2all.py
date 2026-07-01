@@ -7,6 +7,7 @@ import shmem as ash
 import torch.distributed as dist
 import triton
 import triton.language as tl
+import triton_dist
 import triton_dist.language as dl
 from triton_dist.language.extra import libshmem_device
 from triton.backends.ascend.driver import NPUUtils
@@ -20,7 +21,7 @@ RESET = "\033[0m"
 BOLD = "\033[1m"
 
 
-@triton.jit
+@triton_dist.jit
 def kernel_hccl_reverse_a2a_pipelined(
     a_ptr,
     c_ptr,

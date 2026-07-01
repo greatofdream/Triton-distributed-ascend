@@ -111,7 +111,7 @@ class BackendInstaller:
         # Initialize submodule if there is one for in-tree backends.
         if not is_external:
             root_dir = os.path.join(
-                get_base_dir(), "3rdparty", "triton-ascend", "third_party"
+                get_base_dir(), "3rdparty", "triton", "third_party"
             )
             assert backend_name in os.listdir(
                 root_dir), f"{backend_name} is requested for install but not present in {root_dir}"
@@ -126,28 +126,7 @@ class BackendInstaller:
                     pass
 
             if backend_name == "ascend":
-                TA_dir = Path().resolve().parent / "3rdparty/triton-ascend"
-                TA_patch = TA_dir / "../triton-ascend.patch"
-                TA_dirty = subprocess.call(
-                    [
-                        "git",
-                        "diff-index",
-                        "--quiet",
-                        "HEAD",
-                        "--",
-                    ],
-                    cwd=TA_dir,
-                )
-                if not TA_dirty:
-                    print("triton-ascend is clean, applying patch...")
-                    # Check if patch file is not empty
-                    if TA_patch.stat().st_size > 0:
-                        try:
-                            subprocess.check_call(["git", "apply", TA_patch], cwd=TA_dir)
-                        except Exception as e:
-                            raise RuntimeError(f"Failed to apply patch: {e}")
-                    else:
-                        print("triton-ascend patch is empty, skipping...")
+                pass  # triton-ascend and AscendNPU-IR patches no longer needed
 
             backend_src_dir = os.path.join(root_dir, backend_name)
 
@@ -316,7 +295,14 @@ def get_llvm_package_info():
         return Package("llvm", "LLVM-C.lib", "", "LLVM_INCLUDE_DIRS", "LLVM_LIBRARY_DIR", "LLVM_SYSPATH")
     # use_assert_enabled_llvm = check_env_flag("TRITON_USE_ASSERT_ENABLED_LLVM", "False")
     # release_suffix = "assert" if use_assert_enabled_llvm else "release"
-    llvm_hash_path = os.path.join(get_base_dir(), "3rdparty", "triton-ascend", "cmake", "llvm-hash.txt")
+    # Read LLVM hash from installed triton-ascend whl (cmake/llvm-hash.txt).
+    try:
+        import triton
+        llvm_hash_path = os.path.join(os.path.dirname(triton.__file__), "cmake", "llvm-hash.txt")
+        if not os.path.exists(llvm_hash_path):
+            raise FileNotFoundError
+    except (ImportError, FileNotFoundError):
+        llvm_hash_path = os.path.join(get_base_dir(), "cmake", "llvm-hash.txt")
     with open(llvm_hash_path, "r") as llvm_hash_file:
         rev = llvm_hash_file.read(8)
     name = f"llvm-{rev}-{system_suffix}"
@@ -612,7 +598,7 @@ class CMakeBuild(build_ext):
     def run(self):
         # We creates symbolic links for each file in backend separately. Since the nvshmem bitcode is moved to nvidia/lib,
         # it needs to be built first.
-        download_and_copy_dependencies()
+        # download_and_copy_dependencies()
         build_shmem()
         for ext in self.extensions:
             if isinstance(ext, CMakeExtension):
@@ -861,7 +847,7 @@ def download_and_copy_dependencies():
 
 
 backends = [
-    *BackendInstaller.copy(["ascend", "nvidia", "amd"]),
+    *BackendInstaller.copy(["nvidia", "amd"]),
     *BackendInstaller.copy_externals(),
 ]
 
@@ -936,8 +922,8 @@ def add_links(external_only, materialization=False):
     add_link_to_backends(external_only=external_only, materialization=materialization)
     if not external_only and check_env_flag("TRITON_BUILD_PROTON", "ON"):  # Default ON
         add_link_to_proton()
-    if not external_only and check_env_flag("TRITON_BUILD_DISTRIBUTED", "ON"):  # Default ON
-        add_link_to_distributed()
+    # add_link_to_distributed() removed: triton/ now comes from the triton_ascend
+    # wheel (install_requires). The triton_dist build only packages triton_dist/.
 
 
 class plugin_bdist_wheel(bdist_wheel):
@@ -1054,26 +1040,9 @@ def get_triton_subpackages(base_dir, package_prefix):
 
 
 def get_packages():
-    _packages = [
-        "triton",
-        "triton/_C",
-        "triton/compiler",
-        "triton/language",
-        "triton/language/extra",
-        "triton/runtime",
-        "triton/backends",
-        "triton/tools",
-    ]
-    # Dynamically enumerate triton/experimental subpackages
-    _packages += get_triton_subpackages("triton/experimental", "triton/experimental")
-    # Dynamically enumerate triton/extension subpackages (for Ascend)
-    if check_env_flag("TRITON_USE_ASCEND", "OFF"):
-        _packages += get_triton_subpackages("triton/extension", "triton/extension")
-    _packages += [f'triton/backends/{backend.name}' for backend in backends]
-    _packages += get_extra_packages("language")
-    _packages += get_extra_packages("tools")
-    if check_env_flag("TRITON_BUILD_PROTON", "ON"):  # Default ON
-        _packages += ["triton/profiler"]
+    # triton_dist wheel: only the triton_dist package tree. triton/ (core +
+    # libtriton.so) comes from the triton_ascend wheel (install_requires).
+    _packages = []
     if check_env_flag("TRITON_BUILD_DISTRIBUTED", "ON"):  # Default ON
         _packages += [
             "triton_dist",
@@ -1178,7 +1147,10 @@ def get_git_version_suffix():
 
 
 # set ext_modules
-ext_modules = [CMakeExtension("3rdparty/triton-ascend/python/triton", "triton/_C/")]
+# libtriton.so is built by triton-ascend (pip install triton_ascend).
+# triton-dist only builds libtriton_dist.so (plugin) + libtriton_distributed.so
+# (AoT), output to triton_dist/_C/.
+ext_modules = [CMakeExtension("python", "triton_dist/_C/")]
 
 # Dynamically define supported Python versions and classifiers
 MIN_PYTHON = (3, 9)
@@ -1203,7 +1175,7 @@ setup(
     author_email="zheng.size@bytedance.com",
     description="Triton language and compiler extension for distributed deep learning systems",
     long_description="",
-    install_requires=["setuptools>=40.8.0", "importlib-metadata; python_version < '3.10'", "packaging"],
+    install_requires=["setuptools>=40.8.0", "importlib-metadata; python_version < '3.10'", "packaging", "triton_ascend"],
     packages=get_packages(),
     entry_points=get_entry_points(),
     package_data=package_data,

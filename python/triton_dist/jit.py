@@ -96,6 +96,8 @@ def shmem_kernel_module_init_hook(*args, **kwargs) -> None:
         if "mxshmem" in kernel.asm['ttir']:
             import pymxshmem
             pymxshmem.mxshmemx_mcmodule_init(kernel_module)
+    elif is_ascend():
+        return
     else:
         raise ValueError("Unsupported device type for shmem kernel module init hook.")
 
@@ -140,7 +142,7 @@ def get_shmem_extern_lib() -> Dict[str, str]:
         mxshmem_lib = _get_mxshmem_libdevice()
         extern_libs = {"libshmem": str(mxshmem_lib)}
         return extern_libs
-    
+
     elif is_ascend():
         extern_libs = {"libshmem": str("")}
         return extern_libs
@@ -263,9 +265,33 @@ def nvidia_stages_inspection_hook(self, stages, options, language, capability):
     stages["cubin"] = lambda src, metadata: make_cubin(self, src, metadata, options, self.target.arch)
 
 
-def stages_inspection_hook(self, stages, options, language, capability):
+def ascend_stages_inspection_hook(self, stages, options, language, capability):
+    from triton._C.libtriton import ir, passes
+    # Wrap the Ascend ttadapter stage to run the distributed-to-HIVM pass
+    # before the ttir -> linalg lowering.
+    if "ttadapter" in stages:
+        original = stages["ttadapter"]
+
+        def _wrapped(src, metadata, _orig=original):
+            pm = ir.pass_manager(src.context)
+            passes.plugin.add_convert_triton_distributed_to_hivm(pm)
+            pm.run(src, 'convert_distributed_to_hivm')
+            return _orig(src, metadata)
+
+        stages["ttadapter"] = _wrapped
+
+
+def stages_inspection_hook(self=None, stages=None, options=None,
+                           language=None, capability=None):
+    # No-arg call (from compiler.compile / jit.run): return (key, hash) for
+    # cache key / specialization, so pipeline changes trigger recompilation.
+    if all(arg is None for arg in (stages, options, language, capability)):
+        return "triton_dist", "1.0.0"
+
     if is_cuda():
         nvidia_stages_inspection_hook(self, stages, options, language, capability)
+    elif is_ascend():
+        ascend_stages_inspection_hook(self, stages, options, language, capability)
 
 
 def _install_triton_dist_hook():

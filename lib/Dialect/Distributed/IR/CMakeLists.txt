@@ -6,8 +6,7 @@ add_triton_library(DistributedIR
   DistributedTableGen
   DistributedAttrDefsIncGen
 
-  LINK_LIBS PUBLIC
-  MLIRLLVMDialect
-  TritonIR
-  TritonGPUIR
+  # MLIRLLVMDialect removed: symbols resolved from libtriton.so at runtime.
+  # Linking the static lib would embed a second copy of LLVM -> duplicate
+  # CommandLine option registration.
 )

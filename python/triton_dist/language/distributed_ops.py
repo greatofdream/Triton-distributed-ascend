@@ -24,7 +24,13 @@
 ################################################################################
 from triton.language import core as tlc
 from triton.language.core import builtin
-from triton._C.libtriton.distributed import ir
+# Enums (SIGNAL_OP, COMM_SCOPE) and load_dialects helper live under
+# libtriton_dist's distributed.ir submodule (registered in
+# csrc/plugin/triton_dist_plugin.cc's PYBIND11_MODULE). Distributed ops
+# themselves (create_symm_at etc.) are pushed onto libtriton.so's main
+# TritonOpBuilder via the plugin mechanism, so _builder.create_xxx(...)
+# resolves on the main builder.
+from triton_dist._C.libtriton_dist.distributed import ir
 
 
 def _str_to_dist_signal_op(sig_op):
