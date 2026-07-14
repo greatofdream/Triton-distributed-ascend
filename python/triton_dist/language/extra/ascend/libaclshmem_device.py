@@ -69,6 +69,55 @@ def n_pes(_builder=None):
 
 
 @core.extern
+def team_my_pe(team, _builder=None):
+    return extern_call(
+        "libshmem_device",
+        "",
+        [tl.cast(team, tl.int32, _builder=_builder)],
+        {
+            (tl.int32,): ("aclshmem_team_my_pe", core.dtype("int32")),
+        },
+        is_pure=True,
+        _builder=_builder,
+    )
+
+
+@core.extern
+def team_n_pes(team, _builder=None):
+    return extern_call(
+        "libshmem_device",
+        "",
+        [tl.cast(team, tl.int32, _builder=_builder)],
+        {
+            (tl.int32,): ("aclshmem_team_n_pes", core.dtype("int32")),
+        },
+        is_pure=True,
+        _builder=_builder,
+    )
+
+
+@core.extern
+def team_translate_pe(src_team, pe_in_src_team, dest_team, _builder=None):
+    return extern_call(
+        "libshmem_device",
+        "",
+        [
+            tl.cast(src_team, tl.int32, _builder=_builder),
+            tl.cast(pe_in_src_team, tl.int32, _builder=_builder),
+            tl.cast(dest_team, tl.int32, _builder=_builder),
+        ],
+        {
+            (tl.int32, tl.int32, tl.int32): (
+                "aclshmem_team_translate_pe",
+                core.dtype("int32"),
+            ),
+        },
+        is_pure=True,
+        _builder=_builder,
+    )
+
+
+@core.extern
 def int_p(dest, value, pe, _builder=None):
     # force have a return value, even not used.
     return extern_call(
@@ -139,6 +188,35 @@ def barrier_all_vec(_builder=None):
         _builder=_builder,
     )
 
+
+@core.extern
+def barrier(team, _builder=None):
+    return extern_call(
+        "libshmem_device",
+        "",
+        [tl.cast(team, tl.int32, _builder=_builder)],
+        {
+            (tl.int32,): ("aclshmem_barrier", ()),
+        },
+        is_pure=False,
+        _builder=_builder,
+    )
+
+
+@core.extern
+def barrier_vec(team, _builder=None):
+    return extern_call(
+        "libshmem_device",
+        "",
+        [tl.cast(team, tl.int32, _builder=_builder)],
+        {
+            (tl.int32,): ("aclshmemx_barrier_vec", ()),
+        },
+        is_pure=False,
+        _builder=_builder,
+    )
+
+
 @core.extern
 def _rma_mem_impl(dest, source, elem_size, pe, op: core.constexpr, _builder=None):
     return extern_call(
@@ -165,7 +243,7 @@ def _rma_mem_impl(dest, source, elem_size, pe, op: core.constexpr, _builder=None
         is_pure=False,
         _builder=_builder,
     )
-    
+
 @core.extern
 def getmem(dest, source, bytes, pe, _builder=None):
     return _rma_mem_impl(dest, source, bytes, pe, core.constexpr("getmem"), _builder=_builder)
@@ -214,7 +292,7 @@ def _putmem_signal_impl(dest, source, nbytes, sig_addr, signal, sig_op, pe, op: 
         is_pure=False,
         _builder=_builder,
     )
-    
+
 @core.extern
 def putmem_signal(dest, source, nbytes, sig_addr, signal, sig_op, pe, _builder=None):
     return _putmem_signal_impl(dest, source, nbytes, sig_addr, signal, sig_op, pe,
@@ -224,7 +302,7 @@ def putmem_signal(dest, source, nbytes, sig_addr, signal, sig_op, pe, _builder=N
 def putmem_signal_nbi(dest, source, nbytes, sig_addr, signal, sig_op, pe, _builder=None):
     return _putmem_signal_impl(dest, source, nbytes, sig_addr, signal, sig_op, pe,
                                core.constexpr("putmem_signal_nbi"), _builder=_builder)
-    
+
 @core.extern
 def signal_op(sig_addr, signal, sig_op, pe, _builder=None):
     return extern_call(
@@ -259,7 +337,7 @@ def signal_wait_until(sig_addr, cmp_, cmp_val, _builder=None):
         ],
         {
             (
-                core.pointer_type(core.dtype(core_dtype)), 
+                core.pointer_type(core.dtype(core_dtype)),
                 tl.int32,
                 tl.int32,
              ): (

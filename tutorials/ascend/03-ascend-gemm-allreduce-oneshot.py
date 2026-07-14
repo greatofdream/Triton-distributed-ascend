@@ -22,7 +22,7 @@ G_IP_PORT = "tcp://127.0.0.1:8666"
 
 
 @triton.jit
-def kernel_allgather_gemm(
+def kernel_gemm_allreduce(
     # Pointers to matrices
     a_ptr,
     b_ptr,
@@ -51,7 +51,7 @@ def kernel_allgather_gemm(
     BLOCK_SIZE_N: tl.constexpr,
     BLOCK_SIZE_K: tl.constexpr,
     COMM_BLOCK_SIZE_M: tl.constexpr,
-    COMM_BLOCK_SIZE_K: tl.constexpr,
+    COMM_BLOCK_SIZE_N: tl.constexpr,
     is_fp8: tl.constexpr,
 ):
     """Kernel for computing the matmul C = A x B.
@@ -61,96 +61,36 @@ def kernel_allgather_gemm(
     subblock_idx = sub_vec_id()
     ncore = tl.num_programs(axis=0)
     pid = tl.program_id(axis=0)
-    num_loops_m = tl.cdiv(M, BLOCK_SIZE_M * pvalue)
+    loop_num_per_comm = ncore * pvalue
+    num_loops_m = tl.cdiv(M, BLOCK_SIZE_M)
     num_loops_n = tl.cdiv(N, BLOCK_SIZE_N)
-    buffer_row_size = BLOCK_SIZE_M * pvalue * rank_size
-    for global_id_m in range(0, num_loops_m):
-        buffer_id = global_id_m % buffer_num
-        actual_block_size_m = BLOCK_SIZE_M * pvalue
+    total_loops = num_loops_m * num_loops_n
+    num_loops_comm = tl.cdiv(total_loops, loop_num_per_comm)
+    buffer_row_size = BLOCK_SIZE_M * loop_num_per_comm
+    for global_id in range(0, num_loops_comm):
+        buffer_id = global_id % buffer_num
+        actual_loop_num_per_comm = loop_num_per_comm
+        output_block_id_offset = global_id * loop_num_per_comm
         # process tail block
-        if global_id_m == num_loops_m - 1:
-            actual_block_size_m = M - global_id_m * BLOCK_SIZE_M * pvalue
+        if global_id == num_loops_comm - 1:
+            actual_loop_num_per_comm = total_loops - global_id * loop_num_per_comm
         num_k_blocks = tl.cdiv(K, BLOCK_SIZE_K)
-        comm_num_m_blocks = tl.cdiv(actual_block_size_m, COMM_BLOCK_SIZE_M)
-        comm_num_k_blocks = tl.cdiv(K, COMM_BLOCK_SIZE_K)
-        if subblock_idx == 0:
-            for k in range(
-                pid, comm_num_m_blocks * comm_num_k_blocks * rank_size, ncore
-            ):
-                block_id_m, block_id_k, target_rank, comm_row_shape, comm_col_shape = (
-                    dist_swizzle2d_Nz(
-                        k,
-                        rank_size,
-                        actual_block_size_m,
-                        K,
-                        COMM_BLOCK_SIZE_M,
-                        COMM_BLOCK_SIZE_K,
-                    )
-                )
-                remote_ptr = dl.symm_at(peer_mem_ptr, target_rank)
-                comm_offs_m = (
-                    tl.arange(0, COMM_BLOCK_SIZE_M)
-                    + block_id_m * COMM_BLOCK_SIZE_M
-                    + global_id_m * BLOCK_SIZE_M * pvalue
-                )
-                comm_offs_k = (
-                    tl.arange(0, COMM_BLOCK_SIZE_K) + block_id_k * COMM_BLOCK_SIZE_K
-                )
-                a_ptrs = a_ptr + (
-                    comm_offs_m[:, None] * stride_am + comm_offs_k[None, :] * stride_ak
-                )
-                peermem_comm_offs_m = (
-                    buffer_id * buffer_row_size
-                    + rank * BLOCK_SIZE_M * pvalue
-                    + block_id_m * COMM_BLOCK_SIZE_M
-                    + tl.arange(0, COMM_BLOCK_SIZE_M)
-                )
-                remote_ptrs = remote_ptr + (
-                    peermem_comm_offs_m[:, None] * stride_am
-                    + comm_offs_k[None, :] * stride_ak
-                )
-                comm_msk_m = comm_offs_m[:, None] < M
-                peermem_comm_msk_m = (
-                    peermem_comm_offs_m[:, None]
-                    < buffer_id * buffer_row_size
-                    + BLOCK_SIZE_M * rank * pvalue
-                    + block_id_m * COMM_BLOCK_SIZE_M
-                    + comm_row_shape
-                )
-                a = tl.load(
-                    a_ptrs, mask=(comm_offs_k[None, :] < K) & comm_msk_m, other=0.0
-                )
-                tl.store(
-                    remote_ptrs, a, mask=(comm_offs_k[None, :] < K) & peermem_comm_msk_m
-                )
-        libshmem_device.barrier_all()
-        num_tiles_m = tl.cdiv(actual_block_size_m, BLOCK_SIZE_M)
-        for block_id in range(pid, num_tiles_m * num_loops_n * rank_size, ncore):
+        for block_id in range(pid, actual_loop_num_per_comm, ncore):
             block_id_m, block_id_n = gemm_swizzle2d_Nz(
-                block_id,
-                rank_size * BLOCK_SIZE_M * num_tiles_m,
+                output_block_id_offset + block_id,
+                M,
                 N,
                 BLOCK_SIZE_M,
                 BLOCK_SIZE_N,
             )
-            rank_idx = block_id_m // num_tiles_m
-            block_id_m = rank_idx * pvalue + (block_id_m % num_tiles_m)
             accumulator = tl.zeros((BLOCK_SIZE_M, BLOCK_SIZE_N), dtype=tl.float32)
-            matmul_offs_am = (
-                buffer_id * buffer_row_size
-                + block_id_m * BLOCK_SIZE_M
-                + tl.arange(0, BLOCK_SIZE_M)
-            )
-            matmul_msk_am = matmul_offs_am[:, None] < (
-                buffer_id * buffer_row_size
-                + BLOCK_SIZE_M * rank_idx * pvalue
-                + actual_block_size_m
-            )
+            matmul_offs_am = block_id_m * BLOCK_SIZE_M + tl.arange(0, BLOCK_SIZE_M)
+            matmul_msk_am = matmul_offs_am[:, None] < M
             offs_bn = block_id_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
             msk_n = offs_bn[None, :] < N
             for block_id_k in range(0, num_k_blocks):
                 offs_k = tl.arange(0, BLOCK_SIZE_K) + block_id_k * BLOCK_SIZE_K
-                a_ptrs = peer_mem_ptr + (
+                a_ptrs = a_ptr + (
                     matmul_offs_am[:, None] * stride_am + offs_k[None, :] * stride_ak
                 )
                 b_ptrs = b_ptr + (
@@ -164,22 +104,71 @@ def kernel_allgather_gemm(
                 accumulator += tl.dot(a, b)
             c = accumulator.to(dtype)
             # -----------------------------------------------------------
-            # Write back the block of the output matrix C with masks.
-            offs_cm = (
-                block_id_m // pvalue * M
-                + global_id_m * BLOCK_SIZE_M * pvalue
-                + (block_id_m % pvalue) * BLOCK_SIZE_M
+            # Write the block of the output matrix C with masks.
+            offs_peer_mem_m = (
+                buffer_id * buffer_row_size
+                + block_id * BLOCK_SIZE_M
                 + tl.arange(0, BLOCK_SIZE_M)
             )
-            offs_cn = block_id_n * BLOCK_SIZE_N + tl.arange(0, BLOCK_SIZE_N)
-            c_ptrs = c_ptr + stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
-            c_mask = (offs_cm[:, None] < M * (block_id_m // pvalue + 1)) & (
-                offs_cn[None, :] < N
+            offs_peer_mem_n = tl.arange(0, BLOCK_SIZE_N)
+            peer_mem_ptrs = (
+                peer_mem_ptr
+                + BLOCK_SIZE_N * offs_peer_mem_m[:, None]
+                + offs_peer_mem_n[None, :]
             )
-            tl.store(c_ptrs, c, mask=c_mask)
+            tl.store(peer_mem_ptrs, c)
+        libshmem_device.barrier_all()
+        comm_problem_size_m = actual_loop_num_per_comm * BLOCK_SIZE_M
+        comm_block_num = tl.cdiv(comm_problem_size_m, COMM_BLOCK_SIZE_M) * tl.cdiv(
+            BLOCK_SIZE_N, COMM_BLOCK_SIZE_N
+        )
+        if subblock_idx == 0:
+            for idx in range(pid, comm_block_num * rank_size, ncore):
+                block_id_m, block_id_n, target_rank, comm_row_shape, comm_col_shape = (
+                    dist_swizzle2d_Nz(
+                        idx,
+                        rank_size,
+                        comm_problem_size_m,
+                        BLOCK_SIZE_N,
+                        COMM_BLOCK_SIZE_M,
+                        COMM_BLOCK_SIZE_N,
+                    )
+                )
+                remote_ptr = dl.symm_at(peer_mem_ptr, target_rank)
+                comm_offs_m = (
+                    tl.arange(0, COMM_BLOCK_SIZE_M)
+                    + block_id_m * COMM_BLOCK_SIZE_M
+                    + buffer_id * loop_num_per_comm * BLOCK_SIZE_M
+                )
+                comm_offs_n = (
+                    tl.arange(0, COMM_BLOCK_SIZE_N) + block_id_n * COMM_BLOCK_SIZE_N
+                )
+                remote_ptrs = remote_ptr + (
+                    comm_offs_m[:, None] * BLOCK_SIZE_N + comm_offs_n[None, :]
+                )
+                block_id = block_id_m * COMM_BLOCK_SIZE_M // BLOCK_SIZE_M
+                block_id_gemm_m, block_id_gemm_n = gemm_swizzle2d_Nz(
+                    output_block_id_offset + block_id, M, N, BLOCK_SIZE_M, BLOCK_SIZE_N
+                )
+                m_offset_in_block = (block_id_m * COMM_BLOCK_SIZE_M) % BLOCK_SIZE_M
+                n_offset_in_block = (block_id_n * COMM_BLOCK_SIZE_N) % BLOCK_SIZE_N
+                offs_cm = (
+                    block_id_gemm_m * BLOCK_SIZE_M
+                    + m_offset_in_block
+                    + tl.arange(0, COMM_BLOCK_SIZE_M)
+                )
+                offs_cn = (
+                    block_id_gemm_n * BLOCK_SIZE_N
+                    + n_offset_in_block
+                    + tl.arange(0, COMM_BLOCK_SIZE_N)
+                )
+                c_offs = stride_cm * offs_cm[:, None] + stride_cn * offs_cn[None, :]
+                c_mask = (offs_cm[:, None] < M) & (offs_cn[None, :] < N)
+                c_temp = tl.load(remote_ptrs)
+                tl.atomic_add(c_ptr + c_offs, c_temp, mask=c_mask)
 
 
-def allgather_gemm(
+def gemm_allreduce(
     A,
     B,
     C,
@@ -192,14 +181,14 @@ def allgather_gemm(
     BLOCK_SIZE_N,
     BLOCK_SIZE_K,
     COMM_BLOCK_SIZE_M,
-    COMM_BLOCK_SIZE_K,
+    COMM_BLOCK_SIZE_N,
 ):
     """consume gemm"""
     M, K = A.shape
     _, N = B.shape
     ncore = 20
     assert ncore <= 20, "block num should less than or equal physical aicore num"
-    kernel_allgather_gemm[ncore, 1, 1](
+    kernel_gemm_allreduce[ncore, 1, 1](
         A,
         B,
         C,
@@ -221,26 +210,27 @@ def allgather_gemm(
         BLOCK_SIZE_N,
         BLOCK_SIZE_K,
         COMM_BLOCK_SIZE_M,
-        COMM_BLOCK_SIZE_K,
+        COMM_BLOCK_SIZE_N,
         False,
     )
 
 
-def torch_allgather_gemm(A_rank0, A_rank1, B):
+def torch_gemm_allreduce(A_rank0, A_rank1, B_rank0, B_rank1):
     """torch allgather gemm"""
-    A_golden = torch.cat([A_rank0, A_rank1])
-    C_golden = torch.matmul(A_golden, B)
-    return C_golden
+    C0_golden = torch.matmul(A_rank0, B_rank0)
+    C1_golden = torch.matmul(A_rank1, B_rank1)
+    return C0_golden + C1_golden
 
 
 def run_test_distributed():
     BLOCK_SIZE_M = 128
     BLOCK_SIZE_N = 256
     BLOCK_SIZE_K = 256
-    COMM_BLOCK_SIZE_M = 20
-    COMM_BLOCK_SIZE_K = 256
+    COMM_BLOCK_SIZE_M = 8
+    COMM_BLOCK_SIZE_N = 256
     buffer_num = 2
     pvalue = 4
+    ncore = 20
     pe = dist.get_rank()
     world_size = dist.get_world_size()
     ret = ash.set_conf_store_tls(False, "")
@@ -256,26 +246,33 @@ def run_test_distributed():
     if ret != 0:
         raise ValueError("[ERROR] aclshmem_init failed")
     peer_mem = ash.aclshmem_create_tensor(
-        [BLOCK_SIZE_M * pvalue * world_size * buffer_num * max(K, BLOCK_SIZE_K)],
+        [BLOCK_SIZE_M * pvalue * ncore * buffer_num * BLOCK_SIZE_N],
         dtype=dtype,
         device_id=pe,
     )
-    B = torch.randn([K, N], dtype=dtype).npu()
-    C = torch.zeros([M * world_size, N], dtype=dtype).npu()
+    C = torch.zeros([M, N], dtype=dtype).npu()
     A_rank0 = torch.from_numpy(
         np.fromfile(f"A_0.bin", np.float16).reshape([M, K])
     ).npu()
     A_rank1 = torch.from_numpy(
         np.fromfile(f"A_1.bin", np.float16).reshape([M, K])
     ).npu()
-    C_golden = torch_allgather_gemm(A_rank0, A_rank1, B)
+    B_rank0 = torch.from_numpy(
+        np.fromfile(f"B_0.bin", np.float16).reshape([K, N])
+    ).npu()
+    B_rank1 = torch.from_numpy(
+        np.fromfile(f"B_1.bin", np.float16).reshape([K, N])
+    ).npu()
+    C_golden = torch_gemm_allreduce(A_rank0, A_rank1, B_rank0, B_rank1)
     if pe == 0:
         A_rank = A_rank0
+        B_rank = B_rank0
     else:
         A_rank = A_rank1
-    allgather_gemm(
+        B_rank = B_rank1
+    gemm_allreduce(
         A_rank,
-        B,
+        B_rank,
         C,
         peer_mem,
         pe,
@@ -286,11 +283,11 @@ def run_test_distributed():
         BLOCK_SIZE_N,
         BLOCK_SIZE_K,
         COMM_BLOCK_SIZE_M,
-        COMM_BLOCK_SIZE_K,
+        COMM_BLOCK_SIZE_N,
     )
     torch.testing.assert_close(C_golden, C, rtol=1e-3, atol=1e-3)
     ash.aclshmem_free_tensor(peer_mem)
-    _ = ash.aclshmem_finialize()
+    _ = ash.aclshmem_finalize()
 
 
 if __name__ == "__main__":
@@ -299,12 +296,18 @@ if __name__ == "__main__":
     dist.init_process_group(backend="hccl", rank=local_pe)
     dtype, M, N, K = [torch.float16, 4096, 4096, 4096]
     if local_pe == 0:
-        ag_A0 = torch.randn([M, K], dtype=dtype)
-        ag_A1 = torch.randn([M, K], dtype=dtype)
-        ag_A0.numpy().tofile("A_0.bin")
-        ag_A1.numpy().tofile("A_1.bin")
+        rs_A0 = torch.randn([M, K], dtype=dtype)
+        rs_A1 = torch.randn([M, K], dtype=dtype)
+        rs_B0 = torch.randn([K, N], dtype=dtype)
+        rs_B1 = torch.randn([K, N], dtype=dtype)
+        rs_A0.numpy().tofile("A_0.bin")
+        rs_A1.numpy().tofile("A_1.bin")
+        rs_B0.numpy().tofile("B_0.bin")
+        rs_B1.numpy().tofile("B_1.bin")
     dist.barrier()
     run_test_distributed()
     if local_pe == 0:
         os.remove("A_0.bin")
         os.remove("A_1.bin")
+        os.remove("B_0.bin")
+        os.remove("B_1.bin")
