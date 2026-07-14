@@ -49,7 +49,7 @@ Triton-distributed-ascend 仓库关键目录如下所示：
 
 ### 软件要求
 
-- **CANN 版本**：CANN 9.1 或更高版本
+- **CANN 版本**：CANN 9.1.0 或更高版本
   - 请参考 [CANN 社区版文档](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/850alpha002/softwareinst/instg/instg_quick.html?Mode=PmIns&OS=openEuler&Software=cannToolKit)
 - **PyTorch**：支持 PyTorch 2.0 或更高版本
 - **torch_npu**：根据 PyTorch 版本选择对应的 torch_npu 插件
@@ -101,13 +101,13 @@ pip install -r requirements.txt
 - 步骤2：设置环境变量 LLVM_INSTALL_PREFIX 为您的目标安装路径：
 
    ```bash
-   export LLVM_INSTALL_PREFIX=/path/to/llvm-install
+   export LLVM_INSTALL_PREFIX={PATH_TO}/llvm-install
    ```
 
 - 步骤3：执行以下命令进行构建和安装LLVM：
 
   ```bash
-  cd {PATH_TO}/llvm_project # 路径为用户拉取LLVM代码的路径,需根据实际调整
+  cd {PATH_TO}/llvm-project # 路径为用户拉取LLVM代码的路径,需根据实际调整
   mkdir build
   cd build
   cmake ../llvm \
@@ -124,6 +124,13 @@ pip install -r requirements.txt
   ninja install
   ```
 
+- 步骤4：需要拷贝FileCheck和llvm-lit到目标安装路径：
+
+   ```bash
+   cp  {PATH_TO}/llvm-project/build/bin/FileCheck ${LLVM_INSTALL_PREFIX}/bin/FileCheck
+   cp  {PATH_TO}/llvm-project/build/bin/llvm-lit ${LLVM_INSTALL_PREFIX}/bin/llvm-lit
+   ```
+
 #### 构建安装AscendNPU-IR
 ```bash
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
@@ -134,7 +141,7 @@ mkdir build
 ./build-tools/build.sh -o ./build -t --build-type Release --apply-patches --bisheng-compile=$ASCEND_HOME_PATH/bin --build-shmem-template
 ```
 
-### 3. 源码编译
+### 4. 源码编译
 
 ```bash
 # 克隆代码仓
@@ -157,6 +164,16 @@ LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_
 - `TRITON_BUILD_PROTON=OFF`：关闭Proton构建
 - `TRITON_BUILD_LITTLE_KERNEL=OFF`：关闭mega-kernel相关构建
 - `TRITON_PLUGIN_DIRS`：指定 Triton 插件目录路径
+
+## 运行Triton-distributed示例
+
+```bash
+   # 设置CANN环境变量（以root用户默认安装路径`/usr/local/Ascend`为例）
+   source /usr/local/Ascend/ascend-toolkit/set_env.sh
+   export PATH={PATH_TO}/AscendNPU-IR/build/bin:$PATH
+   # 运行tutorials示例：
+   torchrun --nproc-per-node=2 tutorials/ascend/01-ascend-allgather-gemm.py
+```
 
 ## 🤝 贡献指南
 

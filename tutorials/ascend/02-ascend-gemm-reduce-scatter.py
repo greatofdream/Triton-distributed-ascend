@@ -305,7 +305,7 @@ def run_test_distributed():
     )
     torch.testing.assert_close(C_golden, C, rtol=1e-3, atol=1e-3)
     ash.aclshmem_free_tensor(peer_mem)
-    _ = ash.aclshmem_finialize()
+    _ = ash.aclshmem_finalize()
 
 
 if __name__ == "__main__":
