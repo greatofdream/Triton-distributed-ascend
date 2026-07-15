@@ -288,8 +288,8 @@ if(TRITON_BUILD_PYTHON_MODULE)
   endif()
 
   # Link installed libtriton.so (from triton_ascend whl) for MLIR/LLVM symbols
-  # (TypeID, etc.). Requires TRITON_EXT_ENABLED=ON when building triton-ascend
-  # so symbols are visible.
+  # (TypeID, TritonInlinerInterface vtable, etc.). Requires TRITON_EXT_ENABLED=ON
+  # when building triton-ascend so symbols are visible.
   execute_process(
     COMMAND ${Python3_EXECUTABLE} -c "import triton,os;print(os.path.join(os.path.dirname(triton.__file__),'_C'))"
     OUTPUT_VARIABLE _TRITON_C_DIR OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
