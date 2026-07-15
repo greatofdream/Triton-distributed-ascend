@@ -200,6 +200,24 @@ if(TRITON_USE_MACA)
   include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/third_party/metax/include)
 endif()
 
+# Adapter LLVM VERSION For AscendNPU IR
+# These definitions MUST be set before add_subdirectory(lib) so they are available
+# to all compilation units
+option(LLVM_MAJOR_VERSION_21_COMPATIBLE "NPUIR build with LLVM 21 or later" OFF)
+if(LLVM_MAJOR_VERSION_21_COMPATIBLE)
+  message(STATUS "[TA]Building AscendNPU IR with LLVM 21 or later")
+  add_definitions(-D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)
+endif()
+
+# Some compatibility changes for LLVM 21 are also needed on LLVM 22.
+# Therefore __LLVM_MAJOR_VERSION_21_COMPATIBLE__ would be enabled too.
+option(LLVM_MAJOR_VERSION_22_COMPATIBLE "NPUIR build with LLVM 22" OFF)
+if(LLVM_MAJOR_VERSION_22_COMPATIBLE)
+  message(STATUS "[TA]Building AscendNPU IR with LLVM 22 or later")
+  add_definitions(-D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)
+  add_definitions(-D__LLVM_MAJOR_VERSION_22_COMPATIBLE__)
+endif()
+
 # link_directories(${LLVM_LIBRARY_DIR})
 if(TRITON_USE_ASCEND)
   add_subdirectory(3rdparty/triton-ascend/include)
@@ -217,22 +235,6 @@ add_subdirectory(lib)
 # to support some old version GCC compilers like 8.3.0.
 if (NOT WIN32 AND NOT APPLE AND NOT BSD)
   link_libraries(stdc++fs)
-endif()
-
-# Adapter LLVM VERSION For AscendNPU IR
-option(LLVM_MAJOR_VERSION_21_COMPATIBLE "NPUIR build with LLVM 21 or later" OFF)
-if(LLVM_MAJOR_VERSION_21_COMPATIBLE)
-  message(STATUS "[TA]Building AscendNPU IR with LLVM 21 or later")
-  add_definitions(-D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)
-endif()
-
-# Some compatibility changes for LLVM 21 are also needed on LLVM 22.
-# Therefore __LLVM_MAJOR_VERSION_21_COMPATIBLE__ would be enabled too.
-option(LLVM_MAJOR_VERSION_22_COMPATIBLE "NPUIR build with LLVM 22" OFF)
-if(LLVM_MAJOR_VERSION_22_COMPATIBLE)
-  message(STATUS "[TA]Building AscendNPU IR with LLVM 22 or later")
-  add_definitions(-D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)
-  add_definitions(-D__LLVM_MAJOR_VERSION_22_COMPATIBLE__)
 endif()
 
 
@@ -414,9 +416,11 @@ if(TRITON_BUILD_PYTHON_MODULE)
                   ${PYTHON_SRC_PATH}/ir.cc
                   ${PYTHON_SRC_PATH}/../triton/extension/buffer/src/buffer_ir.cc
                   ${PYTHON_SRC_PATH}/gluon_ir.cc
+                  ${PYTHON_SRC_PATH}/linear_layout.cc
                   ${PYTHON_SRC_PATH}/passes.cc
                   ${PYTHON_SRC_PATH}/interpreter.cc
-                  ${PYTHON_SRC_PATH}/llvm.cc)
+                  ${PYTHON_SRC_PATH}/llvm.cc
+                  ${PYTHON_SRC_PATH}/specialize.cc)
   else()
     add_library(triton SHARED ${PYTHON_SRC_PATH}/main.cc
                     ${PYTHON_SRC_PATH}/ir.cc
