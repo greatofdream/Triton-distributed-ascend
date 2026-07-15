@@ -40,3 +40,17 @@ void init_triton_distributed_passes_ttgpuir_for_ascend(py::module &&m) {
 void init_triton_distributed_ascend_passes(py::module &&m) {
   init_triton_distributed_passes_ttgpuir_for_ascend(m.def_submodule("ttgpuir"));
 }
+
+// ---------------------------------------------------------------------------
+// Plugin pass callback (push-based registration).
+//
+// Called via triton_register_plugin → set_pass_registration_hook →
+// passes.plugin.def("add_<name>", ...) in libtriton.so's
+// init_triton_passes. Signature follows triton 3.7's AddPassCallback.
+// ---------------------------------------------------------------------------
+
+void triton_dist_add_convert_distributed_to_hivm(
+    mlir::PassManager *pm, const std::vector<std::string> & /*args*/) {
+  using namespace mlir::triton::ASCEND;
+  pm->addPass(createConvertTritonDistributedToHIVMPass());
+}

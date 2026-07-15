@@ -33,6 +33,14 @@ from .jit import jit  # noqa: F401
 from .tools.monkey_inductor import apply_triton340_inductor_patch  # noqa: F401
 from .tools.monkey_inductor import TORCH_VERSION
 
+# Register dialects and passes via extend_with (dlopen + tritonGetPluginInfo)
+from triton_dist._C.libtriton_dist import distributed as _dist_distributed
+import os as _os
+from triton._C.libtriton import ir as _ir, passes as _passes
+_lib_path = _os.path.join(_os.path.dirname(_dist_distributed.__file__), "libtriton_dist.so")
+_ir.extend_dialects_with(_lib_path)
+_passes.plugin.extend_with(_lib_path)
+
 triton_version = Version(triton.__version__)
 require_patched_torch = (Version("2.7.0a0") <= TORCH_VERSION < Version("2.8.1"))
 

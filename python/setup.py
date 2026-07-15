@@ -109,7 +109,9 @@ class BackendInstaller:
     def prepare(backend_name: str, backend_src_dir: str = None, is_external: bool = False):
         # Initialize submodule if there is one for in-tree backends.
         if not is_external:
-            root_dir = os.path.join(get_base_dir(), "3rdparty", "triton", "third_party")
+            root_dir = os.path.join(
+                get_base_dir(), "3rdparty", "triton", "third_party"
+            )
             assert backend_name in os.listdir(
                 root_dir), f"{backend_name} is requested for install but not present in {root_dir}"
 
@@ -122,27 +124,10 @@ class BackendInstaller:
                 except FileNotFoundError:
                     pass
 
-            backend_src_dir = os.path.join(root_dir, backend_name)
-        else:
             if backend_name == "ascend":
-                TA_dir = Path().resolve().parent / "3rdparty/triton-ascend"
-                TA_patch = Path().resolve().parent / "3rdparty/triton-ascend.patch"
-                TA_dirty = subprocess.call(
-                    [
-                        "git",
-                        "diff-index",
-                        "--quiet",
-                        "HEAD",
-                        "--",
-                    ],
-                    cwd=TA_dir,
-                )
-                if not TA_dirty:
-                    print("triton-ascend is clean, applying patch...")
-                    try:
-                        subprocess.check_call(["git", "apply", TA_patch], cwd=TA_dir)
-                    except Exception as e:
-                        raise RuntimeError(f"Failed to apply patch: {e}")
+                pass  # triton-ascend and AscendNPU-IR patches no longer needed
+
+            backend_src_dir = os.path.join(root_dir, backend_name)
 
         backend_path = os.path.join(backend_src_dir, "backend")
         assert os.path.exists(backend_path), f"{backend_path} does not exist!"
@@ -309,7 +294,14 @@ def get_llvm_package_info():
         return Package("llvm", "LLVM-C.lib", "", "LLVM_INCLUDE_DIRS", "LLVM_LIBRARY_DIR", "LLVM_SYSPATH")
     # use_assert_enabled_llvm = check_env_flag("TRITON_USE_ASSERT_ENABLED_LLVM", "False")
     # release_suffix = "assert" if use_assert_enabled_llvm else "release"
-    llvm_hash_path = os.path.join(get_base_dir(), "3rdparty", "triton-ascend", "cmake", "llvm-hash.txt")
+    # Read LLVM hash from installed triton-ascend whl (cmake/llvm-hash.txt).
+    try:
+        import triton
+        llvm_hash_path = os.path.join(os.path.dirname(triton.__file__), "cmake", "llvm-hash.txt")
+        if not os.path.exists(llvm_hash_path):
+            raise FileNotFoundError
+    except (ImportError, FileNotFoundError):
+        llvm_hash_path = os.path.join(get_base_dir(), "cmake", "llvm-hash.txt")
     with open(llvm_hash_path, "r") as llvm_hash_file:
         rev = llvm_hash_file.read(8)
     name = f"llvm-{rev}-{system_suffix}"
@@ -835,8 +827,8 @@ def add_links(external_only, materialization=False):
     add_link_to_backends(external_only=external_only, materialization=materialization)
     if not external_only and check_env_flag("TRITON_BUILD_PROTON", "ON"):  # Default ON
         add_link_to_proton()
-    if not external_only and check_env_flag("TRITON_BUILD_DISTRIBUTED", "ON"):  # Default ON
-        add_link_to_distributed()
+    # add_link_to_distributed() removed: triton/ now comes from the triton_ascend
+    # wheel (install_requires). The triton_dist build only packages triton_dist/.
 
 
 class plugin_bdist_wheel(bdist_wheel):
@@ -900,7 +892,7 @@ def get_language_extra_packages():
             continue
 
         # Walk the `language` directory of each backend to enumerate
-        # any subpackages, which will be added to `triton.language.extra`.
+        # any subpackages, which will be added to `triton/language/extra`.
         for dir, dirs, files in os.walk(backend.language_dir, followlinks=True):
             if (
                 not any(f for f in files if f.endswith(".py"))
@@ -917,23 +909,9 @@ def get_language_extra_packages():
 
 
 def get_packages():
-    _packages = [
-        "triton",
-        "triton/_C",
-        "triton/compiler",
-        "triton/language",
-        "triton/language/extra",
-        "triton/runtime",
-        "triton/backends",
-        "triton/tools",
-        "triton/extension",
-        "triton/extension/buffer",
-        "triton/extension/buffer/language",
-    ]
-    _packages += [f'triton/backends/{backend.name}' for backend in backends]
-    _packages += get_language_extra_packages()
-    if check_env_flag("TRITON_BUILD_PROTON", "ON"):  # Default ON
-        _packages += ["triton/profiler"]
+    # triton_dist wheel: only the triton_dist package tree. triton/ (core +
+    # libtriton.so) comes from the triton_ascend wheel (install_requires).
+    _packages = []
     if check_env_flag("TRITON_BUILD_DISTRIBUTED", "ON"):  # Default ON
         _packages += [
             "triton_dist",
@@ -1038,7 +1016,10 @@ def get_git_version_suffix():
 
 
 # set ext_modules
-ext_modules = [CMakeExtension("3rdparty/triton/python/triton", "triton/_C/")]
+# libtriton.so is built by triton-ascend (pip install triton_ascend).
+# triton-dist only builds libtriton_dist.so (plugin) + libtriton_distributed.so
+# (AoT), output to triton_dist/_C/.
+ext_modules = [CMakeExtension("python", "triton_dist/_C/")]
 
 # Dynamically define supported Python versions and classifiers
 MIN_PYTHON = (3, 9)
@@ -1063,7 +1044,7 @@ setup(
     author_email="zheng.size@bytedance.com",
     description="Triton language and compiler extension for distributed deep learning systems",
     long_description="",
-    install_requires=["setuptools>=40.8.0", "importlib-metadata; python_version < '3.10'", "packaging"],
+    install_requires=["setuptools>=40.8.0", "importlib-metadata; python_version < '3.10'", "packaging", "triton_ascend"],
     packages=get_packages(),
     entry_points=get_entry_points(),
     package_data=package_data,

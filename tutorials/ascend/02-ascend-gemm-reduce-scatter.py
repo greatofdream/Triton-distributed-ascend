@@ -6,6 +6,7 @@ import torch_npu
 import shmem as ash
 import torch.distributed as dist
 import triton
+import triton_dist
 import triton.language as tl
 import triton_dist.language as dl
 from triton_dist.language.extra import libshmem_device
@@ -21,7 +22,7 @@ g_malloc_size = 8 * 1024 * 1024
 G_IP_PORT = "tcp://127.0.0.1:8666"
 
 
-@triton.jit
+@triton_dist.jit
 def kernel_gemm_reduce_scatter(
     # Pointers to matrices
     a_ptr,

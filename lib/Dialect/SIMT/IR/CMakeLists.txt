@@ -7,7 +7,4 @@ add_triton_library(SIMTIR
   SIMTAttrDefsIncGen
 
   LINK_LIBS PUBLIC
-  MLIRLLVMDialect
-  TritonIR
-  TritonGPUIR
 )

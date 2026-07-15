@@ -7,7 +7,4 @@ add_triton_library(DistributedIR
   DistributedAttrDefsIncGen
 
   LINK_LIBS PUBLIC
-  MLIRLLVMDialect
-  TritonIR
-  TritonGPUIR
 )

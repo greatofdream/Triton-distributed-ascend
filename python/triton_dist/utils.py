@@ -849,9 +849,18 @@ def triton_dist_key():
     # backend
     libtriton_hash = hashlib.sha256()
     ext = sysconfig.get_config_var("EXT_SUFFIX").split(".")[-1]
-    libs = ["libtriton", "libtriton_distributed"]
-    for lib in libs:
-        with open(os.path.join(triton.__path__[0], "_C", f"{lib}.{ext}"), "rb") as f:
+    # libtriton.so lives in triton/_C/ (from triton_ascend whl).
+    # libtriton_dist.so (dialect) and libtriton_distributed.so (AoT) live in
+    # triton_dist/_C/ (from triton_dist whl).
+    lib_paths = {
+        "libtriton": os.path.join(triton.__path__[0], "_C", f"libtriton.{ext}"),
+        "libtriton_dist": os.path.join(triton_dist.__path__[0], "_C",
+                                       f"libtriton_dist.{ext}"),
+        "libtriton_distributed": os.path.join(triton_dist.__path__[0], "_C",
+                                              f"libtriton_distributed.{ext}"),
+    }
+    for lib, path in lib_paths.items():
+        with open(path, "rb") as f:
             while True:
                 chunk = f.read(1024**2)
                 if not chunk:

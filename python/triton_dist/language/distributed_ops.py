@@ -27,7 +27,7 @@ from triton.language import core as tlc
 # TODO: remove after TA update
 from triton.language import semantic
 from triton.language.core import builtin
-from triton._C.libtriton.distributed import ir
+from triton_dist._C.libtriton_dist.distributed import ir
 
 
 def _str_to_dist_signal_op(sig_op):

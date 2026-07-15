@@ -27,12 +27,10 @@ set(TRITON_CODEGEN_BACKENDS "" CACHE STRING "Enable different codegen backends")
 option(TRITON_USE_MACA "Build the Triton Distributed with MACA backend" OFF)
 
 if(TRITON_BUILD_ASCEND)
-add_compile_definitions(TRITON_BUILD_ASCEND=1)
+  add_compile_definitions(TRITON_BUILD_ASCEND=1)
 endif()
 
-if(TRITON_BUILD_ASCEND)
-  list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton-ascend/cmake")
-else()
+if(NOT TRITON_BUILD_ASCEND)
   list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton/cmake")
 endif()
 
@@ -95,7 +93,23 @@ endif()
 
 # Compiler flags
 if(TRITON_BUILD_ASCEND)
-  include_directories(${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton-ascend/include)
+  # Find triton-ascend headers from installed whl (pip install triton_ascend).
+  # The whl packages include/ (with tablegen output) + python/src/ headers
+  # (ir.h, ir_binding.h, passes.h) under triton/include/.
+  execute_process(
+    COMMAND ${Python3_EXECUTABLE} -c
+      "import triton,os;print(os.path.join(os.path.dirname(triton.__file__),'include'))"
+    OUTPUT_VARIABLE _TRITON_INCLUDE_DIR OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(EXISTS "${_TRITON_INCLUDE_DIR}/triton/Tools/PluginUtils.h")
+    include_directories(${_TRITON_INCLUDE_DIR})
+    # proton/Dialect/include/... headers are under third_party/ in the whl
+    include_directories(${_TRITON_INCLUDE_DIR}/third_party)
+    message(STATUS "Using triton-ascend headers from whl: ${_TRITON_INCLUDE_DIR}")
+  else()
+    message(FATAL_ERROR
+      "triton-ascend headers not found in ${_TRITON_INCLUDE_DIR}. "
+      "pip install triton_ascend (built with include/ packaging).")
+  endif()
 else()
   include_directories(${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton/include)
 endif()
@@ -115,6 +129,10 @@ endif()
 # #########
 if(NOT MLIR_DIR)
   set(MLIR_DIR ${LLVM_LIBRARY_DIR}/cmake/mlir)
+endif()
+
+if(NOT LLD_DIR)
+  set(LLD_DIR ${LLVM_LIBRARY_DIR}/cmake/lld)
 endif()
 
 # MLIR
@@ -169,20 +187,26 @@ endif()
 
 include_directories(${PROJECT_SOURCE_DIR}/include)
 include_directories(${PROJECT_BINARY_DIR}/include)
-if(TRITON_BUILD_ASCEND)
-  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend)
-else()
+if(NOT TRITON_BUILD_ASCEND)
   include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton)
 endif()
 include_directories(${MLIR_INCLUDE_DIRS})
 include_directories(${LLVM_INCLUDE_DIRS})
+
+option(LLVM_MAJOR_VERSION_20_COMPATIBLE "NPUIR build with LLVM 20" OFF)
+
 if(TRITON_BUILD_ASCEND)
-  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/include)
-  include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton-ascend/include) # Tablegen'd files
-  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/third_party)
-  include_directories(${PROJECT_BINARY_DIR}/third_party) # Tablegen'd files
-  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/third_party/ascend/AscendNPU-IR/bishengir/include)
-  include_directories(${PROJECT_BINARY_DIR}/third_party/ascend/AscendNPU-IR/bishengir/include) # Tablegen'd files
+  if(LLVM_MAJOR_VERSION_20_COMPATIBLE)
+    message(STATUS "[TA]Building AscendNPU IR with LLVM 20 or later")
+    add_definitions(-D__LLVM_MAJOR_VERSION_20_COMPATIBLE__)
+  endif()
+  # AscendNPU-IR (bishengir) headers from 3rdparty submodule
+  include_directories(${PROJECT_SOURCE_DIR}/3rdparty/AscendNPU-IR/bishengir/include)
+  include_directories(${PROJECT_BINARY_DIR}/3rdparty/AscendNPU-IR/bishengir/include) # Tablegen'd files
+  # Build bishengir tablegen (.h.inc) via standalone IR-only mode
+  set(BISHENGIR_ENABLE_A5_UNPUBLISHED_FEATURES ON)
+  set(BISHENGIR_BUILD_STANDALONE_IR_ONLY ON CACHE BOOL "" FORCE)
+  add_subdirectory(3rdparty/AscendNPU-IR)
 else()
   include_directories(${PROJECT_SOURCE_DIR}/3rdparty/triton/include)
   include_directories(${PROJECT_BINARY_DIR}/3rdparty/triton/include) # Tablegen'd files
@@ -197,10 +221,7 @@ if(TRITON_USE_MACA)
 endif()
 
 # link_directories(${LLVM_LIBRARY_DIR})
-if(TRITON_BUILD_ASCEND)
-  add_subdirectory(3rdparty/triton-ascend/include)
-  add_subdirectory(3rdparty/triton-ascend/lib)
-else()
+if(NOT TRITON_BUILD_ASCEND)
   add_subdirectory(3rdparty/triton/include)
   add_subdirectory(3rdparty/triton/lib)
 endif()
@@ -226,26 +247,62 @@ if(TRITON_BUILD_PYTHON_MODULE)
   include_directories(${Python3_INCLUDE_DIR})
   include_directories(${pybind11_INCLUDE_DIR})
   set(PYTHON_DIST_SRC_PATH ${CMAKE_CURRENT_SOURCE_DIR}/python/src)
+
   if(TRITON_BUILD_ASCEND)
-    add_triton_plugin(TritonDistributed ${PYTHON_DIST_SRC_PATH}/triton_distributed.cc
-                                        ${PYTHON_DIST_SRC_PATH}/ascend_passes.cc
-                                        ${PYTHON_DIST_SRC_PATH}/ir.cc)
+    add_library(triton_dist SHARED
+        ${CMAKE_CURRENT_SOURCE_DIR}/csrc/plugin/ascend_plugin.cc
+        ${PYTHON_DIST_SRC_PATH}/triton_distributed.cc
+        ${PYTHON_DIST_SRC_PATH}/ascend_passes.cc
+        ${PYTHON_DIST_SRC_PATH}/ir.cc)
   else()
-    add_triton_plugin(TritonDistributed ${PYTHON_DIST_SRC_PATH}/triton_distributed.cc
-                                        ${PYTHON_DIST_SRC_PATH}/passes.cc
-                                        ${PYTHON_DIST_SRC_PATH}/ir.cc)
+    add_library(triton_dist SHARED
+        ${PYTHON_DIST_SRC_PATH}/triton_distributed.cc
+        ${PYTHON_DIST_SRC_PATH}/passes.cc
+        ${PYTHON_DIST_SRC_PATH}/ir.cc)
   endif()
-  if(TRITON_USE_MACA OR TRITON_BUILD_ASCEND)
-    target_link_libraries(TritonDistributed PRIVATE DistributedIR Python3::Module pybind11::headers)
+  if(TRITON_BUILD_ASCEND)
+    target_link_libraries(triton_dist PRIVATE DistributedIR TritonDistributedToHIVM Python3::Module pybind11::headers)
+  elseif(TRITON_USE_MACA)
+    target_link_libraries(triton_dist PRIVATE DistributedIR Python3::Module pybind11::headers)
   else()
-    target_link_libraries(TritonDistributed PRIVATE DistributedIR SIMTIR ProtonIR Python3::Module pybind11::headers)
+    target_link_libraries(triton_dist PRIVATE DistributedIR SIMTIR ProtonIR Python3::Module pybind11::headers)
+  endif()
+
+  # Link installed libtriton.so (from triton_ascend whl) for MLIR/LLVM symbols
+  # (TypeID, etc.). Requires TRITON_EXT_ENABLED=ON when building triton-ascend
+  # so symbols are visible.
+  execute_process(
+    COMMAND ${Python3_EXECUTABLE} -c "import triton,os;print(os.path.join(os.path.dirname(triton.__file__),'_C'))"
+    OUTPUT_VARIABLE _TRITON_C_DIR OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+  if(EXISTS "${_TRITON_C_DIR}/libtriton.so")
+    target_link_libraries(triton_dist PRIVATE "${_TRITON_C_DIR}/libtriton.so")
+  else()
+    message(WARNING "libtriton.so not found in ${_TRITON_C_DIR}; "
+                    "pip install triton_ascend first.")
+  endif()
+
+  # RPATH: from triton_dist/_C/ reach sibling triton/_C/ (up two levels)
+  set_target_properties(triton_dist PROPERTIES
+      INSTALL_RPATH "$ORIGIN/../../triton/_C;$ORIGIN"
+      BUILD_WITH_INSTALL_RPATH TRUE)
+
+  # Ensure proton tablegen (.h.inc) is generated before ir.cc compiles
+  # (ir.cc includes proton/Dialect/include/Dialect/Proton/IR/Dialect.h).
+  if(TARGET ProtonTableGen)
+    add_dependencies(triton_dist ProtonTableGen)
+  endif()
+  if(TARGET ProtonAttrDefsIncGen)
+    add_dependencies(triton_dist ProtonAttrDefsIncGen)
   endif()
 endif()
 
 if(TRITON_BUILD_PYTHON_MODULE)
   message(STATUS "Adding Python module")
   if(TRITON_BUILD_ASCEND)
-    set(PYTHON_SRC_PATH ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton-ascend/python/src)
+    # python/src/ headers (ir.h, ir_binding.h, passes.h) are packaged in the
+    # whl under triton/include/python/src/. _TRITON_INCLUDE_DIR already set
+    # above covers this via include_directories.
+    set(PYTHON_SRC_PATH ${_TRITON_INCLUDE_DIR}/python/src)
   else()
     set(PYTHON_SRC_PATH ${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/triton/python/src)
   endif()
@@ -254,168 +311,33 @@ if(TRITON_BUILD_PYTHON_MODULE)
   # Python Interpreter is used to run lit tests
   find_package(Python3 REQUIRED COMPONENTS Development.Module Interpreter)
 
-  if (DEFINED TRITON_PLUGIN_DIRS)
-    foreach(PLUGIN_DIR ${TRITON_PLUGIN_DIRS})
-      # Read the plugin name under dir/backend/name.conf
-      cmake_path(APPEND PLUGIN_DIR "backend" "name.conf" OUTPUT_VARIABLE PLUGIN_NAME_PATH)
-      file(READ ${PLUGIN_NAME_PATH} PLUGIN_NAME)
-      string(STRIP ${PLUGIN_NAME} PLUGIN_NAME)
-
-      list(APPEND TRITON_PLUGIN_NAMES ${PLUGIN_NAME})
-
-      # Include the plugin as part of the build, placing the build output under
-      # ${TRITON_BINARY_DIR}/third_party/${PLUGIN_NAME}
-      cmake_path(APPEND TRITON_BINARY_DIR "third_party" ${PLUGIN_NAME} OUTPUT_VARIABLE PLUGIN_DIR_BUILD_OUTPUT)
-      message(STATUS "Building plugin '${PLUGIN_NAME}' from ${PLUGIN_DIR} with output ${PLUGIN_DIR_BUILD_OUTPUT}")
-      add_subdirectory(${PLUGIN_DIR} ${PLUGIN_DIR_BUILD_OUTPUT})
+  # Build backend libs + tablegen. triton-ascend's lib/ (add_subdirectory(lib))
+  # depends on tablegen from all backends (nvidia NVWS, ascend bishengir, etc.)
+  # — Passes.h unconditionally includes nvidia/include/Dialect/NVWS/IR/Dialect.h.
+  # The plugin source (triton_ascend.cc etc.) compiled here is redundant with
+  # libtriton.so but harmless (not linked into triton_dist).
+  if(NOT TRITON_BUILD_ASCEND)
+    foreach(CODEGEN_BACKEND ${TRITON_CODEGEN_BACKENDS})
+      add_subdirectory(3rdparty/triton/third_party/${CODEGEN_BACKEND})
     endforeach()
   endif()
 
-  foreach(CODEGEN_BACKEND ${TRITON_CODEGEN_BACKENDS})
-    add_subdirectory(3rdparty/triton/third_party/${CODEGEN_BACKEND})
-  endforeach()
+  # proton/Dialect/include already built above (before triton_dist).
 
-  if (TRITON_BUILD_PROTON)
-    add_subdirectory(3rdparty/triton/third_party/proton)
-  endif()
+  # AoT: libtriton_distributed.so (csrc/lib — only AoT ops)
   if (TRITON_BUILD_DISTRIBUTED)
     add_subdirectory(csrc)
   endif()
   # build proton dialect
-  if(NOT TRITON_USE_MACA AND NOT TRITON_BUILD_ASCEND)
-    list(APPEND TRITON_PLUGIN_NAMES "proton")
-    add_subdirectory(3rdparty/triton/third_party/proton/dialect)
-  endif()
-  # We always build distributed dialect
-  list(APPEND TRITON_PLUGIN_NAMES "distributed")
-
-  get_property(triton_libs GLOBAL PROPERTY TRITON_LIBS)
-  get_property(triton_plugins GLOBAL PROPERTY TRITON_PLUGINS)
-  set(TRITON_LIBRARIES
-    ${triton_libs}
-    ${triton_plugins}
-
-    # mlir
-    MLIRAMDGPUDialect
-    MLIRNVVMDialect
-    MLIRNVVMToLLVMIRTranslation
-    MLIRGPUToNVVMTransforms
-    MLIRGPUToGPURuntimeTransforms
-    MLIRGPUTransforms
-    MLIRIR
-    MLIRControlFlowToLLVM
-    MLIRBytecodeWriter
-    MLIRPass
-    MLIRTransforms
-    MLIRLLVMDialect
-    MLIRSupport
-    MLIRTargetLLVMIRExport
-    MLIRMathToLLVM
-    MLIRROCDLToLLVMIRTranslation
-    MLIRGPUDialect
-    MLIRSCFToControlFlow
-    MLIRIndexToLLVM
-    MLIRGPUToROCDLTransforms
-    MLIRUBToLLVM
-
-    # LLVM
-    LLVMPasses
-    LLVMNVPTXCodeGen
-    # LLVMNVPTXAsmPrinter
-    LLVMAMDGPUCodeGen
-    LLVMAMDGPUAsmParser
-
-    Python3::Module
-    pybind11::headers
-
-  )
-  if(TRITON_USE_MACA)
-    list(APPEND TRITON_LIBRARIES
-        MLIRMACADialect
-        MLIRGPUToMACATransforms
-    )
+  if(NOT TRITON_USE_MACA)
+    if(NOT TRITON_BUILD_ASCEND)
+      add_subdirectory(3rdparty/triton/third_party/proton/Dialect)
+    endif()
   endif()
 
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64" OR # Linux arm64
-     CMAKE_SYSTEM_PROCESSOR MATCHES "arm64" OR # macOS arm64
-     CMAKE_OSX_ARCHITECTURES MATCHES "arm64")  # also macOS arm64
-      list(APPEND TRITON_LIBRARIES
-          LLVMAArch64CodeGen
-          LLVMAArch64AsmParser
-      )
-  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64")
-      list(APPEND TRITON_LIBRARIES
-          LLVMX86CodeGen
-          LLVMX86AsmParser
-      )
-  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64le")
-      list(APPEND TRITON_LIBRARIES
-        LLVMPowerPCAsmParser
-        LLVMPowerPCCodeGen
-      )
-  else()
-    message(FATAL_ERROR "LLVM codegen/ASM parser libs: This HW architecture (${CMAKE_SYSTEM_PROCESSOR}) is not configured in cmake lib dependencies.")
-  endif()
-
-  # Define triton library
-  string(JOIN "," TRITON_BACKENDS_TUPLE ${TRITON_CODEGEN_BACKENDS})
-
-  if (DEFINED TRITON_PLUGIN_NAMES)
-    string(JOIN "," TRITON_BACKENDS_TUPLE ${TRITON_BACKENDS_TUPLE} ${TRITON_PLUGIN_NAMES})
-  endif()
-
-  message(STATUS "Triton backends tuple: ${TRITON_BACKENDS_TUPLE}")
-
-  set(TRITON_BACKENDS_TUPLE "(${TRITON_BACKENDS_TUPLE})")
-  add_compile_definitions(TRITON_BACKENDS_TUPLE=${TRITON_BACKENDS_TUPLE})
-
-  if(TRITON_USE_MACA)
-    add_library(triton SHARED ${PYTHON_SRC_PATH}/main.cc
-                    ${PYTHON_SRC_PATH}/ir.cc
-                    ${PYTHON_SRC_PATH}/passes.cc
-                    ${PYTHON_SRC_PATH}/interpreter.cc
-                    ${PYTHON_SRC_PATH}/llvm.cc)
-  elseif(TRITON_BUILD_ASCEND)
-    add_library(triton SHARED ${PYTHON_SRC_PATH}/main.cc
-                    ${PYTHON_SRC_PATH}/ir.cc
-                    ${PYTHON_SRC_PATH}/../triton/extension/buffer/src/buffer_ir.cc
-                    ${PYTHON_SRC_PATH}/passes.cc
-                    ${PYTHON_SRC_PATH}/interpreter.cc
-                    ${PYTHON_SRC_PATH}/llvm.cc)
-  else()
-    add_library(triton SHARED ${PYTHON_SRC_PATH}/main.cc
-                    ${PYTHON_SRC_PATH}/ir.cc
-                    ${PYTHON_SRC_PATH}/gluon_ir.cc
-                    ${PYTHON_SRC_PATH}/passes.cc
-                    ${PYTHON_SRC_PATH}/interpreter.cc
-                    ${PYTHON_SRC_PATH}/llvm.cc)
-  endif()
-
-  # Link triton with its dependencies
-  target_link_libraries(triton PRIVATE ${TRITON_LIBRARIES})
-  if(WIN32)
-    target_link_libraries(triton PRIVATE ${CMAKE_DL_LIBS})
-    set_target_properties(triton PROPERTIES SUFFIX ".pyd")
-    set_target_properties(triton PROPERTIES PREFIX "lib")
-  else()
-    target_link_libraries(triton PRIVATE z)
-  endif()
-  target_link_options(triton PRIVATE ${LLVM_LDFLAGS})
-  add_library(entryC SHARED ${PROJECT_SOURCE_DIR}/3rdparty/triton-ascend/lib/runtime/libentry/libentry.cpp)
-
-  if (NOT DEFINED LLVM_SYSPATH)
-      message(FATAL_ERROR "LLVM_SYSPATH must be set.")
-  endif()
-
-  if (NOT DEFINED TRITON_WHEEL_DIR)
-      message(FATAL_ERROR "TRITON_WHEEL_DIR must be set.")
-  endif()
-
-  configure_file(
-    "${LLVM_SYSPATH}/bin/FileCheck"
-    "${TRITON_WHEEL_DIR}/FileCheck"
-    COPYONLY)
-
+  # libtriton.so is built by triton-ascend (pip install triton_ascend).
+  # triton-dist only builds libtriton_dist.so (plugin) + libtriton_distributed.so
+  # (AoT) and links against the installed libtriton.so via DT_NEEDED.
 endif()
 
 if (UNIX AND NOT APPLE)
@@ -429,34 +351,6 @@ if(TRITON_BUILD_PYTHON_MODULE AND NOT WIN32)
   if(APPLE)
     set(PYTHON_LDFLAGS "-undefined dynamic_lookup")
   endif()
-
-  target_link_options(triton PRIVATE ${PYTHON_LDFLAGS})
-endif()
-
-if(NOT TRITON_BUILD_PYTHON_MODULE)
-  foreach(CODEGEN_BACKEND ${TRITON_CODEGEN_BACKENDS})
-    add_subdirectory(3rdparty/triton/third_party/${CODEGEN_BACKEND})
-  endforeach()
-  add_subdirectory(3rdparty/triton/third_party/proton/dialect)
 endif()
 
 find_package(Threads REQUIRED)
-
-if(TRITON_BUILD_ASCEND)
-  add_subdirectory(3rdparty/triton-ascend/third_party/f2reduce)
-  add_subdirectory(3rdparty/triton-ascend/bin)
-else()
-  add_subdirectory(3rdparty/triton/third_party/f2reduce)
-  add_subdirectory(3rdparty/triton/bin)
-  add_subdirectory(3rdparty/triton/test)
-endif()
-
-if(TRITON_BUILD_UT)
-  add_subdirectory(3rdparty/triton/unittest)
-  # This target runs all the unit tests.
-  add_custom_target(check-triton-unit-tests
-    COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure
-    DEPENDS TritonUnitTests
-    USES_TERMINAL
-  )
-endif()
