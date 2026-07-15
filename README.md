@@ -160,13 +160,24 @@ cd 3rdparty/triton-ascend
 git submodule update --init --depth=1
 
 cd ../shmem/
-# shmem构建命令
+# shmem构建命令. 如果需要编译 A5，请额外添加 `-soc_type Ascend950`
 bash scripts/build.sh -python_extension
 pip install dist/shmem-xxx.whl
 
-cd ../../python
+
+cd ../../
+
 # triton-distributed-ascend构建命令
-LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNEL=OFF python setup.py install
+LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNEL=OFF pip install ./python --no-build-isolation
+```
+
+#### 替代构建命令
+```bash
+# 方式1：Editable install（开发模式）
+LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNEL=OFF pip install -e ./python --verbose --no-build-isolation
+
+# 方式2：构建 wheel
+LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} TRITON_BUILD_WITH_CLANG_LLD=ON TRITON_BUILD_PROTON=OFF TRITON_BUILD_LITTLE_KERNEL=OFF pip wheel ./python --no-build-isolation
 ```
 
 **构建参数说明：**
