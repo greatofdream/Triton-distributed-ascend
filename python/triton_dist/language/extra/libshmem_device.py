@@ -130,13 +130,13 @@ def barrier(team):
 
 
 @_shmem_module.dispatch
-def barrier_vec(team, None):
+def barrier_vec(team):
     """ACLSHMEM Only"""
     ...
 
 
 @_shmem_module.dispatch
-def barrier_block(team, None): ...
+def barrier_block(team): ...
 
 
 @_shmem_module.dispatch
