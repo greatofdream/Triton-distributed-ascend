@@ -22,6 +22,7 @@
  */
 
 #include <map>
+#include <mutex>
 #include <pybind11/pybind11.h>
 #include <string>
 
