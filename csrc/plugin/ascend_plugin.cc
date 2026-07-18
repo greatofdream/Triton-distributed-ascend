@@ -28,7 +28,6 @@
 #include "triton/Dialect/TritonGPU/IR/Dialect.h"
 
 #include "TritonDistributed/Dialect/Distributed/IR/Dialect.h"
-#include "python/src/ir_binding.h"
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -143,7 +142,6 @@ PYBIND11_MODULE(libtriton_dist, m) {
 
   // Def distributed ops directly onto libtriton.so's main builder class.
   // Lambda args are py::object (no pybind cast in this .so); conversion uses
-  // ir::pyobj_to_value etc. which cast in libtriton.so (same module as the
   // module_local Value/Type/OpState registrations), avoiding cross-module
   // cast failures. string/bool use py::cast (C++ built-in types, generic
   // caster, no cross-module issue).
@@ -152,23 +150,23 @@ PYBIND11_MODULE(libtriton_dist, m) {
     bc->def("create_symm_at",
             [](TritonOpBuilder &self, py::object ptr,
                py::object rank) -> py::object {
-              auto v_ptr = ir::pyobj_to_value(ptr);
-              auto v_rank = ir::pyobj_to_value(rank);
-              return ir::value_to_pyobj(
-                  self.create<mlir::triton::distributed::SymmAtOp>(
-                      v_ptr.getType(), v_ptr, v_rank));
+              auto v_ptr = py::cast<mlir::Value>(ptr);
+              auto v_rank = py::cast<mlir::Value>(rank);
+              return py::cast(
+                  mlir::Value(self.create<mlir::triton::distributed::SymmAtOp>(
+                      v_ptr.getType(), v_ptr, v_rank)));
             });
     bc->def("create_extern_call",
             [](TritonOpBuilder &self, py::object libName, py::object libPath,
                py::object symbol, py::object argList, py::object retTypes,
                py::object isPure) -> py::object {
-              return ir::opstate_to_pyobj(
+              return py::cast(mlir::OpState(
                   self.create<mlir::triton::distributed::ExternCallOp>(
-                      ir::pyobj_to_vectype(retTypes),
-                      ir::pyobj_to_vecval(argList),
+                      py::cast<std::vector<mlir::Type>>(retTypes),
+                      py::cast<std::vector<mlir::Value>>(argList),
                       py::cast<std::string>(libName),
                       py::cast<std::string>(libPath),
-                      py::cast<std::string>(symbol), py::cast<bool>(isPure)));
+                      py::cast<std::string>(symbol), py::cast<bool>(isPure))));
             });
     bc->def("create_distributed_wait",
             [](TritonOpBuilder &self, py::object barrierPtrs,
@@ -176,39 +174,42 @@ PYBIND11_MODULE(libtriton_dist, m) {
                py::object semantic, py::object type) -> py::object {
               auto ms = static_cast<MemSyncScope>(py::cast<int>(scope));
               auto sem = static_cast<MemSemantic>(py::cast<int>(semantic));
-              return ir::value_to_pyobj(
-                  self.create<mlir::triton::distributed::WaitOp>(
-                      ir::pyobj_to_type(type), ir::pyobj_to_value(barrierPtrs),
-                      ir::pyobj_to_value(numBarriers),
-                      ir::pyobj_to_value(waitValue), ms, sem));
+              return py::cast(
+                  mlir::Value(self.create<mlir::triton::distributed::WaitOp>(
+                      py::cast<mlir::Type>(type),
+                      py::cast<mlir::Value>(barrierPtrs),
+                      py::cast<mlir::Value>(numBarriers),
+                      py::cast<mlir::Value>(waitValue), ms, sem)));
             });
-    bc->def("create_distributed_consume_token",
-            [](TritonOpBuilder &self, py::object input,
-               py::object token) -> py::object {
-              return ir::value_to_pyobj(
-                  self.create<mlir::triton::distributed::ConsumeTokenOp>(
-                      ir::pyobj_to_value(input), ir::pyobj_to_value(token)));
-            });
+    bc->def(
+        "create_distributed_consume_token",
+        [](TritonOpBuilder &self, py::object input,
+           py::object token) -> py::object {
+          return py::cast(mlir::Value(
+              self.create<mlir::triton::distributed::ConsumeTokenOp>(
+                  py::cast<mlir::Value>(input), py::cast<mlir::Value>(token))));
+        });
     bc->def("create_get_rank",
             [](TritonOpBuilder &self, py::object axis) -> py::object {
-              return ir::value_to_pyobj(
-                  self.create<mlir::triton::distributed::GetRankOp>(
-                      ir::pyobj_to_value(axis)));
+              return py::cast(
+                  mlir::Value(self.create<mlir::triton::distributed::GetRankOp>(
+                      py::cast<mlir::Value>(axis))));
             });
     bc->def("create_get_num_ranks",
             [](TritonOpBuilder &self, py::object axis) -> py::object {
-              return ir::value_to_pyobj(
+              return py::cast(mlir::Value(
                   self.create<mlir::triton::distributed::GetNumRanksOp>(
-                      ir::pyobj_to_value(axis)));
+                      py::cast<mlir::Value>(axis))));
             });
-    bc->def(
-        "create_notify",
-        [](TritonOpBuilder &self, py::object ptr, py::object signal,
-           py::object rank, py::object sigOp, py::object commScope) -> void {
-          self.create<mlir::triton::distributed::NotifyOp>(
-              ir::pyobj_to_value(ptr), ir::pyobj_to_value(signal),
-              ir::pyobj_to_value(rank), py::cast<distributed::SignalOp>(sigOp),
-              py::cast<distributed::CommScope>(commScope));
-        });
+    bc->def("create_notify",
+            [](TritonOpBuilder &self, py::object ptr, py::object signal,
+               py::object rank, py::object sigOp,
+               py::object commScope) -> void {
+              self.create<mlir::triton::distributed::NotifyOp>(
+                  py::cast<mlir::Value>(ptr), py::cast<mlir::Value>(signal),
+                  py::cast<mlir::Value>(rank),
+                  py::cast<distributed::SignalOp>(sigOp),
+                  py::cast<distributed::CommScope>(commScope));
+            });
   }
 }
