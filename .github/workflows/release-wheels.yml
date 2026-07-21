@@ -1,0 +1,153 @@
+name: Release Wheels
+
+on:
+  workflow_dispatch:
+    inputs:
+      triton_dist_branch:
+        description: 'triton-dist branch to build'
+        type: choice
+        options:
+          - release/3.2.2-plugin
+          - feature/plugin-mechanism
+        default: release/3.2.2-plugin
+      triton_ascend_tag:
+        description: 'triton-ascend release tag from greatofdream/triton-ascend (specific tag, or "latest" to auto-pick the newest release matching the triton-dist branch)'
+        type: string
+        default: latest
+
+concurrency:
+  group: release-wheels-${{ inputs.triton_dist_branch }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    timeout-minutes: 360
+    runs-on: ${{ matrix.config.runs_on }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - {runs_on: 'ubuntu-22.04', arch: 'x86_64'}
+          - {runs_on: 'ubuntu-22.04-arm', arch: 'aarch64'}
+        python: ["cp311", "cp312"]
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Prune stale docker containers
+        run: docker container prune -f
+
+      - name: Checkout triton-dist branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.triton_dist_branch }}
+          fetch-depth: 0
+          submodules: 'true'
+
+      - name: Add git safe directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Download triton-ascend wheel
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p ascend-wheel
+          TAG="${{ inputs.triton_ascend_tag }}"
+          if [ "$TAG" = "latest" ]; then
+            case "${{ inputs.triton_dist_branch }}" in
+              release/3.2.2-plugin)
+                PATTERN="dev-322-plugin" ;;
+              feature/plugin-mechanism)
+                PATTERN="stages-inspection-hook" ;;
+            esac
+            echo "Resolving latest release matching pattern: $PATTERN"
+            echo "All releases in greatofdream/triton-ascend:"
+            gh release list --repo greatofdream/triton-ascend --limit 20
+            TAG=$(gh release list --repo greatofdream/triton-ascend \
+                  --json tagName,createdAt --jq \
+                  "[.[] | select(.tagName | startswith(\"$PATTERN\"))] | sort_by(.createdAt) | .[-1].tagName // empty")
+            if [ -z "$TAG" ]; then
+              echo "ERROR: no release tag starts with '$PATTERN'. See the list above for actual tags."
+              exit 1
+            fi
+          fi
+          echo "Downloading triton-ascend wheel for ${{ matrix.python }}/${{ matrix.config.arch }} from tag: $TAG"
+          gh release download "$TAG" \
+            --repo greatofdream/triton-ascend \
+            --dir ascend-wheel \
+            --pattern "*${{ matrix.python }}*${{ matrix.config.arch }}*.whl"
+          echo "Downloaded:"
+          ls -la ascend-wheel/
+
+      - name: Build wheels
+        run: |
+          python3 -m pip install cibuildwheel --upgrade --user
+          NUM_PROCS=$(( $(nproc) / 3 ))
+          if [ "$NUM_PROCS" -lt 1 ]; then NUM_PROCS=1; fi
+          mkdir -p .triton-cache .ccache
+
+          export CIBW_ENVIRONMENT="MAX_JOBS=${NUM_PROCS} \
+            TRITON_WHEEL_NAME=triton-dist \
+            TRITON_APPEND_CMAKE_ARGS='-DTRITON_BUILD_UT=OFF' \
+            TRITON_HOME=/project/.triton-cache \
+            TRITON_BUILD_WITH_CCACHE=true \
+            CCACHE_DIR=/project/.ccache \
+            CCACHE_COMPRESS=true"
+
+          # many_linux_2_28 image comes with GCC 12.2.1, but not clang.
+          export CIBW_BEFORE_ALL="dnf install clang lld ccache cmake ninja-build -y"
+
+          # Use pip wheel with --no-build-isolation: default `python -m build`
+          # creates an isolated venv that can't see triton-ascend installed by
+          # CIBW_BEFORE_BUILD, so setup.py's `import triton` fails and falls
+          # back to /project/cmake/llvm-hash.txt (which doesn't exist).
+          export CIBW_BUILD_FRONTEND="pip; args: --no-build-isolation"
+
+          # Install build deps + matching triton-ascend wheel before each build
+          # so the triton_dist CMake can find libtriton.so + headers + pybind11.
+          # Build deps must be installed here because --no-build-isolation skips
+          # the PEP 517 isolated venv that would normally install them.
+          # Debug: verify triton-ascend is installed and cmake/ exists.
+          export CIBW_BEFORE_BUILD="pip install setuptools wheel cmake ninja pybind11 \
+            && pip install /project/ascend-wheel/*.whl \
+            && pip list | grep -i triton \
+            && python -c 'import triton, os; p=os.path.dirname(triton.__file__); print(\"triton:\", triton.__file__); print(\"cmake/llvm-hash.txt exists:\", os.path.exists(os.path.join(p, \"cmake\", \"llvm-hash.txt\")))'"
+
+          if [[ ${{ matrix.config.arch }} == 'x86_64' ]]; then
+            export CIBW_MANYLINUX_X86_64_IMAGE="quay.io/pypa/manylinux_2_28_${{ matrix.config.arch }}:latest"
+          else
+            export CIBW_MANYLINUX_AARCH64_IMAGE="quay.io/pypa/manylinux_2_28_${{ matrix.config.arch }}:latest"
+          fi
+
+          export CIBW_BUILD="${{ matrix.python }}-manylinux_${{ matrix.config.arch }}"
+
+          # Skip auditwheel repair: triton-dist's libtriton_dist.so depends on
+          # libtriton.so provided by the triton-ascend wheel at runtime; we don't
+          # want to bundle it (would conflict with the triton-ascend wheel).
+          # Resulting wheel keeps the linux_* tag, which is fine for GitHub
+          # release (not destined for PyPI).
+          export CIBW_REPAIR_WHEEL_COMMAND_LINUX=""
+
+          python3 -m cibuildwheel python/ --output-dir wheelhouse
+
+      - name: Compute release tag
+        run: |
+          TAG="${{ inputs.triton_dist_branch }}"
+          TAG="${TAG//\//-}"
+          SHA=$(git rev-parse --short HEAD)
+          TAG="${TAG}-${SHA}"
+          echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
+
+      - name: Upload wheel to GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: triton-dist ${{ inputs.triton_dist_branch }}
+          files: ./wheelhouse/*.whl
+          generate_release_notes: true
